@@ -18,7 +18,6 @@ const multer = require('multer');
     if (process.env[key] !== undefined) continue;
     process.env[key] = rawValue.replace(/^["']|["']$/g, '');
   }
-  console.log('🔧 Loaded local .env file');
 })();
 
 const app = express();
@@ -89,11 +88,9 @@ async function sendEmailViaSMTP(to, subject, html, threadOptions = {}) {
   let messageId = '';
   
   if (threadOptions.threadId) {
-    console.log('📧 Threading reply to:', threadOptions.threadId);
   } else {
     messageId = generateMessageId();
     threadOptions._generatedMessageId = messageId;
-    console.log('📧 Creating new thread with Message-ID:', messageId);
   }
 
   // Try SendGrid HTTP API first (can send to ANY email!)
@@ -134,12 +131,10 @@ async function sendEmailViaSMTP(to, subject, html, threadOptions = {}) {
       }
 
       const returnMessageId = threadOptions._generatedMessageId || messageId;
-      console.log('✅ Email sent via SendGrid to:', to, '| MessageID:', returnMessageId);
       return { messageId: returnMessageId, method: 'sendgrid' };
       
     } catch (sendgridError) {
       console.log('⚠️ SendGrid failed:', sendgridError.message);
-      console.log('   Error details:', sendgridError);
       console.log('   Falling back to Resend API...');
     }
   } else {
@@ -155,9 +150,6 @@ async function sendEmailViaSMTP(to, subject, html, threadOptions = {}) {
     const VERIFIED_EMAIL = 'bhavya.oberoi@learnapp.com';
     
     console.log('⚠️ RESEND FALLBACK ACTIVE (Free tier limitation):');
-    console.log(`   Intended recipient: ${to}`);
-    console.log(`   Actually sending to: ${VERIFIED_EMAIL} (verified email)`);
-    console.log(`   💡 To send to ANY email: Upgrade to SendGrid paid plan ($15/month)`);
     
     // Add a banner showing the intended recipient (for free tier limitation)
     const emailWithBanner = `
@@ -195,7 +187,6 @@ async function sendEmailViaSMTP(to, subject, html, threadOptions = {}) {
     const data = await response.json();
     if (!response.ok) throw new Error(data.message || 'Resend API error');
     
-    console.log('✅ Email sent via Resend (fallback):', data.id, '| For:', to, '| Delivered to:', VERIFIED_EMAIL);
     return { messageId: threadOptions._generatedMessageId || data.id, resendId: data.id, method: 'resend' };
     
   } catch (resendError) {
@@ -709,9 +700,7 @@ async function sendEmail(to, template, shoot, threadMessageId = null) {
     if (shoot.requestGroupId && shoot.isMultiShoot) {
       // Use the request group ID or first shoot name for consistent threading
       subjectIdentifier = shoot.threadSubject || `Request ${shoot.requestGroupId.substring(0, 8)}`;
-      console.log(`📧 Multi-shoot email: using subject identifier "${subjectIdentifier}" for group ${shoot.requestGroupId}`);
     } else {
-      console.log(`📧 Single shoot email: using subject identifier "${subjectIdentifier}"`);
     }
     
     const subject = `ShootFlow: ${subjectIdentifier}`;
@@ -720,7 +709,6 @@ async function sendEmail(to, template, shoot, threadMessageId = null) {
     const threadOptions = threadMessageId ? { threadId: threadMessageId } : {};
     const info = await sendEmailViaSMTP(to, subject, emailContent.html, threadOptions);
     
-    console.log(`✉️ Email sent: ${template} to ${to} - ${info.messageId}${threadMessageId ? ' (threaded)' : ' (new thread)'} | Subject: ${subject}`);
     return { success: true, messageId: info.messageId, subject };
   } catch (error) {
     console.error(`❌ Email failed: ${template} to ${to}`, error.message);
@@ -757,7 +745,6 @@ const pool = new Pool({
 // Auto-migrate database schema on startup
 async function runDatabaseMigrations() {
   try {
-    console.log('🔄 Running database migrations...');
 
     // Add payment_confirmed column if it doesn't exist (SHOOTS only)
     await pool.query(`
@@ -793,7 +780,6 @@ async function runDatabaseMigrations() {
       RETURNING id
     `);
     if (migrateResult.rowCount > 0) {
-      console.log(`   ✅ Migrated ${migrateResult.rowCount} repair request(s) from "Approved" to "Pending Invoice"`);
     }
 
     // Migrate assigned_users from object arrays to string arrays (REPAIRS only)
@@ -816,7 +802,6 @@ async function runDatabaseMigrations() {
     }
     
     if (assignedUsersMigration.rowCount > 0) {
-      console.log(`   ✅ Migrated assigned_users for ${assignedUsersMigration.rowCount} repair request(s) from objects to strings`);
     }
 
     console.log('✅ Database migrations completed successfully');
@@ -894,15 +879,12 @@ async function initDatabase() {
     `);
 
     // Run migrations to add any missing columns (for existing databases)
-    console.log('🔄 Running database migrations...');
     try {
       // Add call_time column if it doesn't exist (for databases created before this feature)
       await pool.query(`
         ALTER TABLE shoots ADD COLUMN IF NOT EXISTS call_time TEXT
       `);
-      console.log('✅ Migration: call_time column verified');
     } catch (migrationError) {
-      console.log('⚠️  Migration warning (can be ignored if column exists):', migrationError.message);
     }
 
     // Create users table
@@ -978,7 +960,6 @@ async function initDatabase() {
           ('preproduction@learnapp.com', 'ShootFlow Team', '123456', 'user', 'Production')
         ON CONFLICT (email) DO NOTHING
       `);
-      console.log('✅ Seeded initial users');
     }
 
     // Check if we have any data
@@ -987,9 +968,6 @@ async function initDatabase() {
     const usersTotal = await pool.query('SELECT COUNT(*) FROM users');
     
     console.log('✅ Database tables initialized');
-    console.log('   - Shoots:', shootsCount.rows[0].count);
-    console.log('   - Catalog items:', catalogCount.rows[0].count);
-    console.log('   - Users:', usersTotal.rows[0].count);
     
     return true;
   } catch (error) {
@@ -1065,7 +1043,6 @@ app.get('/api/shoots', async (req, res) => {
   try {
     const result = await pool.query('SELECT * FROM shoots ORDER BY created_at DESC');
     const rows = result.rows.map(mapShootForList);
-    console.log(`✅ GET /api/shoots - Returned ${rows.length} shoots (list view, PDF data stripped)`);
     res.json(rows);
   } catch (error) {
     console.error('❌ Error fetching shoots:', error.message);
@@ -1141,7 +1118,6 @@ app.post('/api/shoots/:id/invoice', (req, res, next) => {
       [req.params.id, JSON.stringify(invoiceFile)]
     );
 
-    console.log(`✅ Shoot invoice uploaded for ${req.params.id} → ${invoiceFile.url}`);
     res.json(result.rows[0]);
   } catch (error) {
     if (req.file) {
@@ -1183,7 +1159,6 @@ app.post('/api/shoots', async (req, res) => {
 
   try {
     const shoot = req.body;
-    console.log('POST /api/shoots - Received:', shoot.id, 'status:', shoot.status);
     
     // Handle approval_email: convert array to JSON string if it's an array
     const approvalEmailValue = Array.isArray(shoot.approval_email) 
@@ -1262,7 +1237,6 @@ app.post('/api/shoots', async (req, res) => {
       shoot.vendor_slot_names ? JSON.stringify(shoot.vendor_slot_names) : null
     ]);
     
-    console.log('✅ POST /api/shoots - Saved:', result.rows[0].id, 'status:', result.rows[0].status);
     res.json(result.rows[0]);
   } catch (error) {
     console.error('❌ Error saving shoot:', error.message);
@@ -1299,7 +1273,6 @@ app.get('/api/catalog', async (req, res) => {
 
   try {
     const result = await pool.query('SELECT * FROM catalog_items ORDER BY category, name');
-    console.log(`✅ GET /api/catalog - Returned ${result.rows.length} items`);
     res.json(result.rows);
   } catch (error) {
     console.error('❌ Error fetching catalog:', error.message);
@@ -1323,7 +1296,6 @@ app.post('/api/catalog', async (req, res) => {
 
   try {
     const item = req.body;
-    console.log('POST /api/catalog - Saving item:', item.name);
     const result = await pool.query(`
       INSERT INTO catalog_items (id, name, daily_rate, category, last_updated)
       VALUES ($1, $2, $3, $4, $5)
@@ -1335,7 +1307,6 @@ app.post('/api/catalog', async (req, res) => {
       RETURNING *
     `, [item.id, item.name, item.daily_rate, item.category, item.last_updated]);
     
-    console.log('✅ POST /api/catalog - Saved:', result.rows[0].name);
     res.json(result.rows[0]);
   } catch (error) {
     console.error('❌ Error saving catalog item:', error.message);
@@ -1359,7 +1330,6 @@ app.post('/api/catalog/bulk', async (req, res) => {
 
   try {
     const items = req.body;
-    console.log('POST /api/catalog/bulk - Saving', items.length, 'items');
     
     // Use a transaction to ensure all items save or none do
     const client = await pool.connect();
@@ -1384,7 +1354,6 @@ app.post('/api/catalog/bulk', async (req, res) => {
       }
       
       await client.query('COMMIT');
-      console.log('✅ POST /api/catalog/bulk - Saved', items.length, 'items successfully');
       res.json({ success: true, count: items.length });
     } catch (err) {
       await client.query('ROLLBACK');
@@ -1415,7 +1384,6 @@ app.delete('/api/catalog/:id', async (req, res) => {
 
   try {
     const { id } = req.params;
-    console.log('DELETE /api/catalog/:id - Deleting item:', id);
     
     const result = await pool.query(
       'DELETE FROM catalog_items WHERE id = $1 RETURNING *',
@@ -1423,11 +1391,9 @@ app.delete('/api/catalog/:id', async (req, res) => {
     );
     
     if (result.rowCount === 0) {
-      console.log('⚠️  DELETE /api/catalog/:id - Item not found:', id);
       return res.status(404).json({ error: 'Item not found' });
     }
     
-    console.log('✅ DELETE /api/catalog/:id - Deleted item successfully:', id);
     res.json({ success: true, deleted: result.rows[0] });
   } catch (error) {
     console.error('❌ Error deleting catalog item:', error.message);
@@ -1526,7 +1492,6 @@ app.post('/api/email/test-thread', async (req, res) => {
     const EMAIL_DELAY = 3000;
 
     // Step 1: New Request (creates the thread)
-    console.log('📧 Sending Step 1/6: New Request...');
     const step1 = await sendEmail(to, 'newRequest', testShoot, null);
     results.push({ step: 1, template: 'newRequest', ...step1 });
     threadId = step1.messageId; // Store for threading
@@ -1534,35 +1499,30 @@ app.post('/api/email/test-thread', async (req, res) => {
     await new Promise(r => setTimeout(r, EMAIL_DELAY));
 
     // Step 2: Quote Submitted (threads to step 1)
-    console.log('📧 Sending Step 2/6: Quote Submitted...');
     const step2 = await sendEmail(to, 'quoteSubmitted', testShoot, threadId);
     results.push({ step: 2, template: 'quoteSubmitted', ...step2 });
 
     await new Promise(r => setTimeout(r, EMAIL_DELAY));
 
     // Step 3: Quote Approved (threads to step 1)
-    console.log('📧 Sending Step 3/6: Quote Approved...');
     const step3 = await sendEmail(to, 'quoteApproved', testShoot, threadId);
     results.push({ step: 3, template: 'quoteApproved', ...step3 });
 
     await new Promise(r => setTimeout(r, EMAIL_DELAY));
 
     // Step 4: Invoice Reminder (threads to step 1)
-    console.log('📧 Sending Step 4/6: Invoice Reminder...');
     const step4 = await sendEmail(to, 'invoiceReminder', testShoot, threadId);
     results.push({ step: 4, template: 'invoiceReminder', ...step4 });
 
     await new Promise(r => setTimeout(r, EMAIL_DELAY));
 
     // Step 5: Invoice Uploaded (threads to step 1)
-    console.log('📧 Sending Step 5/6: Invoice Uploaded...');
     const step5 = await sendEmail(to, 'invoiceUploaded', testShoot, threadId);
     results.push({ step: 5, template: 'invoiceUploaded', ...step5 });
 
     await new Promise(r => setTimeout(r, EMAIL_DELAY));
 
     // Step 6: Payment Complete (threads to step 1)
-    console.log('📧 Sending Step 6/6: Payment Complete...');
     const step6 = await sendEmail(to, 'paymentComplete', testShoot, threadId);
     results.push({ step: 6, template: 'paymentComplete', ...step6 });
 
@@ -1663,15 +1623,12 @@ app.post('/api/users', async (req, res) => {
       return res.status(400).json({ error: 'email, name, and password are required' });
     }
     
-    console.log(`📝 POST /api/users - Creating user: ${email}, role: ${role}`);
-    console.log(`   Received module_access:`, JSON.stringify(module_access));
     
     // Use the provided module_access, or default based on role if not provided
     const moduleAccess = module_access || (role === 'user'
       ? { shoots: true, repairs: false }
       : { shoots: true, repairs: true });
     
-    console.log(`   Final moduleAccess to save:`, JSON.stringify(moduleAccess));
     
     const result = await pool.query(
       `INSERT INTO users (email, name, password, role, department, module_access)
@@ -1680,7 +1637,6 @@ app.post('/api/users', async (req, res) => {
       [email.toLowerCase().trim(), name, password, role, department, JSON.stringify(moduleAccess)]
     );
     
-    console.log(`   ✅ User created with module_access:`, JSON.stringify(result.rows[0].module_access));
     res.status(201).json(result.rows[0]);
   } catch (error) {
     if (error.code === '23505') {
@@ -1929,7 +1885,6 @@ async function sendMonthlySlackReport() {
     });
 
     if (response.ok) {
-      console.log(`✅ Monthly Slack report sent for ${monthName}`);
     } else {
       const errText = await response.text();
       console.error(`❌ Monthly Slack report failed: ${response.status} — ${errText}`);
@@ -1941,7 +1896,6 @@ async function sendMonthlySlackReport() {
 
 // Schedule: 1st of every month at 9:00 AM IST (3:30 AM UTC)
 cron.schedule('30 3 1 * *', () => {
-  console.log('⏰ Running monthly Slack spend report...');
   sendMonthlySlackReport();
 }, { timezone: 'UTC' });
 
@@ -2024,7 +1978,6 @@ async function sendModuleNotification(moduleKey, { slack, email } = {}) {
 
   if (email) {
     if (!moduleAllowsChannel(moduleKey, 'email')) {
-      console.log(`ℹ️ Email suppressed for ${moduleKey} module (channel policy).`);
       outcome.email = 'blocked-by-policy';
     } else {
       try {
@@ -2103,13 +2056,10 @@ app.patch('/api/users/:email/module-access', async (req, res) => {
   try {
     const { email } = req.params;
     const incoming = req.body?.moduleAccess || {};
-    console.log(`📝 PATCH /api/users/${email}/module-access - Incoming:`, JSON.stringify(incoming));
     
     const moduleAccess = { shoots: incoming.shoots !== false, repairs: incoming.repairs === true };
-    console.log(`   Normalized module_access:`, JSON.stringify(moduleAccess));
     
     if (!moduleAccess.shoots && !moduleAccess.repairs) {
-      console.log(`   ❌ Validation failed: at least one module required`);
       return res.status(400).json({ error: 'A member needs access to at least one module.' });
     }
     
@@ -2119,11 +2069,9 @@ app.patch('/api/users/:email/module-access', async (req, res) => {
     );
     
     if (result.rows.length === 0) {
-      console.log(`   ❌ User not found: ${email}`);
       return res.status(404).json({ error: 'User not found' });
     }
     
-    console.log(`   ✅ Updated successfully:`, JSON.stringify(result.rows[0].module_access));
     res.json(result.rows[0]);
   } catch (error) {
     console.error('❌ Update module access error:', error);
@@ -2319,7 +2267,6 @@ function canDecideRepair(user, repair) {
 app.get('/api/repairs', requireModule('repairs'), async (req, res) => {
   try {
     const result = await pool.query('SELECT * FROM repair_requests ORDER BY created_at DESC');
-    console.log(`✅ GET /api/repairs - Returned ${result.rows.length} requests`);
     res.json(result.rows.map(mapRepairRow));
   } catch (error) {
     console.error('❌ Error fetching repairs:', error.message);
@@ -2367,7 +2314,6 @@ app.post('/api/repairs', requireModule('repairs'), async (req, res) => {
     if (!autoApproved) {
       await notifyRepairNeedsApproval(repair);
     } else {
-      console.log(`✅ Repair ${repair.id} auto-approved (${formatRupees(repair.cost)} under threshold) → Pending Invoice — no Slack message sent.`);
     }
     res.status(201).json(repair);
   } catch (error) {
@@ -2530,7 +2476,6 @@ app.post('/api/repairs/:id/invoice', requireModule('repairs'), upload.single('in
       [req.params.id, invoiceUrl, invoiceFilename]
     );
 
-    console.log(`✅ Invoice uploaded for repair ${req.params.id} → status changed to In Finance`);
     res.json(mapRepairRow(result.rows[0]));
   } catch (error) {
     // Clean up file on error
@@ -2561,7 +2506,6 @@ app.post('/api/repairs/:id/confirm-payment', requireModule('repairs'), async (re
       [req.params.id]
     );
     const repair = mapRepairRow(result.rows[0]);
-    console.log(`✅ Payment confirmed for repair ${req.params.id} by ${req.appUser.name || req.appUser.email}`);
     res.json(repair);
   } catch (error) {
     console.error('Error confirming payment:', error);
@@ -2591,7 +2535,6 @@ app.post('/api/repairs/:id/mark-paid', requireModule('repairs'), async (req, res
       [req.params.id]
     );
     const repair = mapRepairRow(result.rows[0]);
-    console.log(`✅ Repair ${req.params.id} marked as paid by ${req.appUser.name || req.appUser.email}`);
     res.json(repair);
   } catch (error) {
     console.error('Error marking repair as paid:', error);
@@ -2647,9 +2590,7 @@ app.post('/api/repairs/:id/notify', requireModule('repairs'), async (req, res) =
 
 // Start server
 app.listen(port, async () => {
-  console.log('='.repeat(60));
   console.log(`🚀 API Server running on port ${port}`);
-  console.log('='.repeat(60));
   
   const dbInitialized = await initDatabase();
   
@@ -2658,20 +2599,11 @@ app.listen(port, async () => {
     await runDatabaseMigrations();
   }
   
-  console.log('='.repeat(60));
   if (dbInitialized) {
     console.log('✅ Server is ready to accept requests');
-    console.log('✅ Database is connected and tables are initialized');
   } else {
     console.log('⚠️  WARNING: Server started but database is NOT connected');
-    console.log('⚠️  Data will NOT be saved until database is configured');
-    console.log('');
     console.log('📋 To fix this in Railway:');
-    console.log('   1. Go to your Railway project dashboard');
-    console.log('   2. Click "+ New" → Database → Add PostgreSQL');
-    console.log('   3. Railway will automatically connect it to this service');
-    console.log('   4. Redeploy this service');
   }
-  console.log('='.repeat(60));
 });
 

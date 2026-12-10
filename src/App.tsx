@@ -26,7 +26,6 @@ import {
   type RepairDraft,
   type RepairRequest,
 } from './services/repairService';
-import { isSupabaseConfigured } from './lib/supabase';
 import { DEFAULT_RECIPIENTS } from './services/emailService';
 import {
   getSlackSettings,
@@ -44,8 +43,6 @@ import {
 const API_URL = import.meta.env.DEV 
   ? 'http://localhost:3001' 
   : 'https://divine-nature-production-c49a.up.railway.app';
-
-console.log('🔗 API:', API_URL, '| Mode:', import.meta.env.DEV ? 'DEV' : 'PROD');
 
 export type ShootStatus = 
   | 'new_request' 
@@ -449,20 +446,13 @@ function AppContent() {
     // Convert single email to array for uniform processing
     const recipients = Array.isArray(recipientEmail) ? recipientEmail : [recipientEmail];
     
-    console.log('📧 triggerEmail called with:');
-    console.log('  - Recipients (raw):', recipientEmail);
-    console.log('  - Recipients (array):', recipients);
-    console.log('  - Email type:', emailType);
-    console.log('  - Shoot:', shootName);
     
     // Send email to all recipients SEPARATELY
     for (let i = 0; i < recipients.length; i++) {
       const recipient = recipients[i];
-      console.log(`📤 Sending email ${i + 1}/${recipients.length} to:`, recipient);
       await sendEmailToRecipient(shootId, shootName, emailType, recipient, additionalData);
     }
     
-    console.log(`✅ All ${recipients.length} emails sent successfully`);
   };
 
   // Helper function to send email to a single recipient
@@ -534,9 +524,7 @@ function AppContent() {
       (shootData as any).threadSubject = firstShootInGroup?.name || shootName;
       (shootData as any).requestGroupId = existingShootForData.requestGroupId;
       (shootData as any).isMultiShoot = true;
-      console.log(`📧 Multi-shoot threading: using subject "${firstShootInGroup?.name}" for group ${existingShootForData.requestGroupId}`);
     } else {
-      console.log(`📧 Single shoot: using subject "${shootName}" (no grouping)`);
     }
 
     // For multi-shoot, add shoots array
@@ -583,12 +571,6 @@ function AppContent() {
         const existingShoot = shoots.find(s => s.id === shootId);
         let threadMessageId = existingShoot?.emailThreadId || null;
         
-        console.log(`\n🔍 EMAIL THREADING CHECK for ${emailType}:`);
-        console.log(`   Shoot ID: ${shootId}`);
-        console.log(`   Shoot Name: ${existingShoot?.name || 'NOT FOUND'}`);
-        console.log(`   Has emailThreadId: ${existingShoot?.emailThreadId ? 'YES - ' + existingShoot.emailThreadId : 'NO'}`);
-        console.log(`   Has requestGroupId: ${existingShoot?.requestGroupId ? 'YES - ' + existingShoot.requestGroupId : 'NO'}`);
-        console.log(`   Is Multi-Shoot: ${existingShoot?.isMultiShoot ? 'YES' : 'NO'}`);
         
         // If no threadMessageId on this shoot, check other shoots in same request group
         // ONLY for multi-shoot requests (where shoots are intentionally grouped)
@@ -599,13 +581,9 @@ function AppContent() {
             s.id !== shootId
           );
           threadMessageId = groupShoot?.emailThreadId || null;
-          console.log(`   Found thread from group: ${threadMessageId ? 'YES - ' + threadMessageId : 'NO'}`);
         }
         
-        console.log(`   Final threadMessageId: ${threadMessageId || 'NONE - will create new thread'}\n`);
         
-        console.log(`📮 Calling email API for recipient: ${recipientEmail}`);
-        console.log(`   Template: ${template}, ThreadID: ${threadMessageId || 'none'}`);
         
         const response = await fetch(`${API_URL}/api/email/send`, {
           method: 'POST',
@@ -620,7 +598,6 @@ function AppContent() {
         
         if (response.ok) {
           const result = await response.json();
-          console.log(`✉️ Real email sent: ${emailType} to ${recipientEmail} - messageId: ${result.messageId}${threadMessageId ? ' (threaded)' : ''}`);
           
           // Show the Email Sent Modal ONLY after successful send
           setEmailSentModal(newEmail);
@@ -644,7 +621,6 @@ function AppContent() {
               // Also update all related shoots in the same request group (ONLY for multi-shoot requests)
               if (requestGroupId && isMultiShoot) {
                 const relatedShoots = shoots.filter(s => s.requestGroupId === requestGroupId && s.id !== shootId);
-                console.log(`📧 Multi-shoot request: updating ${relatedShoots.length} related shoots with thread ID`);
                 for (const related of relatedShoots) {
                   const updatedRelated = { ...related, emailThreadId: result.messageId };
                   await saveShootToAPI(updatedRelated);
@@ -655,10 +631,8 @@ function AppContent() {
                     ? { ...s, emailThreadId: result.messageId }
                     : s
                 ));
-                console.log(`✅ Stored email thread ID for multi-shoot request group ${requestGroupId}: ${result.messageId}`);
               } else {
                 setShoots(prev => prev.map(s => s.id === shootId ? updatedShoot : s));
-                console.log(`✅ Stored email thread ID for single shoot ${shootId} (${shootToUpdate.name}): ${result.messageId}`);
               }
             }
           }
@@ -849,7 +823,6 @@ function AppContent() {
   useEffect(() => {
     const loadDataFromAPI = async () => {
       if (!API_URL) {
-        console.log('API not configured, using localStorage');
         setIsLoadingData(false);
         return;
       }
@@ -884,12 +857,9 @@ function AppContent() {
         // Process shoots
         if (shootsResponse.ok) {
           const shootsData = await shootsResponse.json();
-          console.log('📦 Raw shoots data from API:', shootsData.length, 'shoots');
           if (Array.isArray(shootsData) && shootsData.length > 0) {
             const formattedShoots: Shoot[] = shootsData.map(formatApiShootRow);
             setShoots(formattedShoots);
-            console.log('✅ Loaded', formattedShoots.length, 'shoots from API');
-            console.log('📊 First shoot:', formattedShoots[0]?.name);
           } else if (Array.isArray(shootsData) && shootsData.length === 0) {
             console.warn('⚠️ API returned empty array - database might be empty');
             setShoots([]);
@@ -917,7 +887,6 @@ function AppContent() {
             ...apiCatalog,
           ];
           setCatalogItems(mergedCatalog);
-          console.log('✅ Loaded', apiCatalog.length, 'catalog items from API');
         }
       } catch (error) {
         console.error('❌ API fetch error:', error);
@@ -996,7 +965,6 @@ function AppContent() {
     };
 
     try {
-      console.log('Saving to API:', dbShoot.id, 'status:', dbShoot.status);
       const response = await fetch(`${API_URL}/api/shoots`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -1006,7 +974,6 @@ function AppContent() {
       
       if (response.ok) {
         const result = await response.json();
-        console.log('API save successful:', result.id, 'new status:', result.status);
         return result;
       } else {
         const errorText = await response.text();
@@ -1032,7 +999,6 @@ function AppContent() {
     };
 
     try {
-      console.log('Saving catalog item to API:', dbItem.name);
       const response = await fetch(`${API_URL}/api/catalog`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -1042,7 +1008,6 @@ function AppContent() {
       
       if (response.ok) {
         const result = await response.json();
-        console.log('Catalog item saved successfully:', result.name);
         return result;
       } else {
         const errorText = await response.text();
@@ -1067,8 +1032,6 @@ function AppContent() {
     }
 
     try {
-      console.log('📊 Persisting catalog changes to API... (' + updatedItems.length + ' items)');
-      console.log('🔍 Sample item:', updatedItems[updatedItems.length - 1]); // Log last item (likely the new one)
       
       // Convert to database format with validation
       const dbItems = updatedItems.map(item => {
@@ -1087,7 +1050,6 @@ function AppContent() {
         };
       });
 
-      console.log('📤 Sending', dbItems.length, 'items to API');
 
       // Use bulk endpoint for efficiency with increased timeout
       const response = await fetch(`${API_URL}/api/catalog/bulk`, {
@@ -1099,7 +1061,6 @@ function AppContent() {
 
       if (response.ok) {
         const result = await response.json();
-        console.log('✅ Catalog saved to database:', result.count, 'items');
         addNotification({
           type: 'success',
           title: 'Catalog Updated',
@@ -1242,7 +1203,6 @@ function AppContent() {
         );
         
         if (daysSinceComplete >= SEVEN_DAYS_MS && !reminderSent) {
-          console.log(`📧 Sending invoice reminder for ${shoot.name} (7+ days without invoice)`);
           
           // Send invoice reminder email
           triggerEmail(
@@ -1350,7 +1310,6 @@ function AppContent() {
         return;
       }
       
-      console.log('⚠️ DEV MODE: Continuing despite API failure');
     }
     
     // Update local state after successful API save
@@ -1383,11 +1342,9 @@ function AppContent() {
         // For multi-shoot requests, find thread ID from any shoot in the group
         const groupShoot = shoots.find(s => s.requestGroupId === requestGroupId && s.emailThreadId);
         threadMessageId = groupShoot?.emailThreadId || null;
-        console.log(`📧 Quote submission for multi-shoot group ${requestGroupId}, thread: ${threadMessageId || 'none'}`);
       } else {
         // For single shoots, use only this shoot's thread ID
         threadMessageId = firstSubmission.shoot.emailThreadId || null;
-        console.log(`📧 Quote submission for single shoot ${firstSubmission.shootId}, thread: ${threadMessageId || 'none'}`);
       }
       
       // Calculate combined total
@@ -1491,7 +1448,6 @@ function AppContent() {
         return;
       }
       
-      console.log('⚠️ DEV MODE: Continuing despite API failure');
     }
     
     // Update local state after successful API save
@@ -1551,7 +1507,6 @@ function AppContent() {
         return;
       }
       
-      console.log('⚠️ DEV MODE: Continuing despite API failure');
     }
     
     // Update local state after successful API save
@@ -1782,18 +1737,15 @@ function AppContent() {
     
     // Check if this is a batch submission (multiple shoots)
     if (requestData.isMultiShootBatch && requestData.shoots) {
-      console.log('Processing multi-shoot batch:', requestData.shoots.length, 'shoots with groupId:', requestData.requestGroupId);
       
       // Create all shoots at once
       const newShoots: Shoot[] = requestData.shoots.map((shootData: any, index: number) => {
         const shoot = createSingleShoot(shootData, baseTimestamp);
-        console.log(`Created shoot ${index + 1}:`, shoot.name, 'id:', shoot.id, 'groupId:', shoot.requestGroupId);
         return shoot;
       });
       
       // Add all shoots to state at once
       setShoots(prev => {
-        console.log('Adding', newShoots.length, 'shoots. Previous count:', prev.length);
         return [...newShoots, ...prev];
       });
 
@@ -1801,7 +1753,6 @@ function AppContent() {
       for (const shoot of newShoots) {
         try {
           await saveShootToAPI(shoot);
-          console.log('Successfully saved shoot to API:', shoot.id);
         } catch (apiError) {
           console.error('Failed to save shoot to API:', shoot.id, apiError);
           
@@ -1815,7 +1766,6 @@ function AppContent() {
             return;
           }
           
-          console.log('⚠️ DEV MODE: Continuing with local state despite API failure');
         }
       }
       
@@ -1859,12 +1809,10 @@ function AppContent() {
     
     // Single shoot submission
     const newShoot = createSingleShoot(requestData, baseTimestamp);
-    console.log('Creating single shoot:', newShoot.name, 'with groupId:', newShoot.requestGroupId, 'id:', newShoot.id);
     
     // Save to API first (await to ensure it completes)
     try {
       await saveShootToAPI(newShoot);
-      console.log('Successfully saved to API');
     } catch (apiError) {
       console.error('Failed to save to API:', apiError);
       
@@ -1876,7 +1824,6 @@ function AppContent() {
         return;
       }
       
-      console.log('⚠️ DEV MODE: Continuing with local state despite API failure');
     }
     
     // Then update local state
@@ -1957,12 +1904,9 @@ function AppContent() {
   // Debug: Log shoots with requestGroupId
   const shootsWithGroups = shoots.filter(s => s.requestGroupId);
   if (shootsWithGroups.length > 0) {
-    console.log('Shoots with requestGroupId:', shootsWithGroups.map(s => ({ id: s.id, name: s.name, groupId: s.requestGroupId })));
   }
   if (selectedShoot) {
-    console.log('Selected shoot:', selectedShoot.name, 'groupId:', selectedShoot.requestGroupId);
     const related = shoots.filter(s => s.requestGroupId === selectedShoot.requestGroupId && s.id !== selectedShoot.id);
-    console.log('Related shoots:', related.map(s => s.name));
   }
   
   const pendingApprovals = shoots.filter(s => s.status === 'with_swati');
@@ -2107,7 +2051,6 @@ function AppContent() {
             // Save to API
             try {
               await saveCatalogItemToAPI(newItem);
-              console.log('✅ New equipment saved to catalog:', newItem.name);
             } catch (error) {
               console.error('Failed to save equipment to API:', error);
             }
