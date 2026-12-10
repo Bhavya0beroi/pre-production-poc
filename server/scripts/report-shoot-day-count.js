@@ -17,7 +17,7 @@ const {
   getStoredDateRange,
   isoRangeFromDisplayDate,
   inclusiveDaysFromIso,
-} = require('../../shared/shootDays');
+} = require('../shared/shootDays');
 
 (function loadEnv() {
   const loadFile = (envPath, { override = false } = {}) => {

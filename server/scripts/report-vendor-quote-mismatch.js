@@ -7,7 +7,7 @@
 const fs = require('fs');
 const path = require('path');
 const { Pool } = require('pg');
-const { getShootDayCount } = require('../../shared/shootDays');
+const { getShootDayCount } = require('../shared/shootDays');
 
 (function loadEnv() {
   const loadFile = (envPath, { override = false } = {}) => {

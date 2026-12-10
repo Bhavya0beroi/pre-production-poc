@@ -4,6 +4,7 @@
   "description": "ShootFlow Backend API",
   "main": "index.js",
   "scripts": {
+    "postinstall": "node scripts/sync-shared-from-repo.js",
     "start": "node index.js",
     "dev": "node index.js",
     "seed:local": "node scripts/seed-local.js",
