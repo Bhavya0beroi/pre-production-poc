@@ -30,10 +30,24 @@ export const DEFAULT_SLACK_PREFS: SlackNotificationPrefs = {
 };
 
 export async function getSlackSettings(): Promise<SlackSettings> {
-  try {
-    const res = await fetch(apiUrl('/api/slack/settings'));
-    if (!res.ok) throw new Error('Failed to fetch');
-    const data = await res.json();
+  const res = await fetch(apiUrl('/api/slack/settings'));
+  const contentType = res.headers.get('content-type') || '';
+  if (contentType.includes('text/html')) {
+    throw new Error(
+      'Could not load Slack settings — API returned the app page. Check VITE_API_URL on the frontend (https://your-api.up.railway.app).'
+    );
+  }
+  if (!res.ok) {
+    let detail = `Failed to load Slack settings (${res.status})`;
+    try {
+      const body = await res.json();
+      if (body.error) detail = body.error;
+    } catch {
+      /* ignore */
+    }
+    throw new Error(detail);
+  }
+  const data = await res.json();
     // approvalMentions is stored inside the notifications JSON to avoid schema change
     const notifs = data.notifications || {};
     const approvalMentions: SlackMention[] = notifs.approvalMentions || [];
@@ -44,9 +58,6 @@ export async function getSlackSettings(): Promise<SlackSettings> {
       approvalMentions,
       notifications: { ...DEFAULT_SLACK_PREFS, ...cleanNotifs },
     };
-  } catch {
-    return { webhook_url: '', mentions: [], approvalMentions: [], notifications: DEFAULT_SLACK_PREFS };
-  }
 }
 
 export async function saveSlackSettings(settings: SlackSettings): Promise<boolean> {

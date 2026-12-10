@@ -68,7 +68,8 @@ export function SlackSettings({
     approvalMentions: [],
     notifications: DEFAULT_SLACK_PREFS,
   });
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
   const [alertLog, setAlertLog] = useState<AlertLog[]>([]);
@@ -81,9 +82,17 @@ export function SlackSettings({
 
   useEffect(() => {
     (async () => {
-      const s = await getSlackSettings();
-      setSettings(s);
-      setLoading(false);
+      try {
+        setLoadError(null);
+        const s = await getSlackSettings();
+        setSettings(s);
+      } catch (e: unknown) {
+        const message = e instanceof Error ? e.message : 'Could not load Slack settings.';
+        setLoadError(message);
+        showToast('error', message);
+      } finally {
+        setLoading(false);
+      }
     })();
     const loadLog = () => {
       try {
@@ -245,6 +254,12 @@ export function SlackSettings({
       <div className="max-w-5xl mx-auto px-8 py-8">
         {/* Page title */}
         <h1 className="text-2xl font-bold text-gray-900 mb-6">Slack Integration Settings</h1>
+
+        {loadError && (
+          <div className="mb-5 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">
+            {loadError}
+          </div>
+        )}
 
         {/* Two-column cards */}
         <div className="grid gap-5 mb-5" style={{ gridTemplateColumns: '1fr 1fr' }}>
