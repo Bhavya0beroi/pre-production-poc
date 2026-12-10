@@ -16,6 +16,7 @@
   },
   "scripts": {
     "dev": "vite",
+    "dev:api": "cd server && PORT=3002 npm start",
     "build": "vite build",
     "preview": "vite preview",
     "start": "serve -s dist -l $PORT"

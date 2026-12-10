@@ -430,7 +430,10 @@ const emailTemplates = {
     const recipientName = shoot.recipientName || 'Team';
     const equipment = shoot.equipment || [];
     const vendorTotal = shoot.vendorQuote?.amount || 0;
+    const vendorName = shoot.vendorName || 'Gopala Media';
+    const shootIp = shoot.ip || shoot.requestor?.ip || 'Unassigned';
     const appUrl = process.env.APP_URL || 'https://divine-nature-production-c49a.up.railway.app';
+    const approveUrl = `${appUrl}?shootId=${shoot.id}&view=approvals`;
     
     // Format equipment list for quote email
     const formatQuoteEquipment = (equipment) => {
@@ -446,20 +449,22 @@ const emailTemplates = {
     };
     
     return {
-      subject: `✅ Quote Received: ${shoot.name} - ₹${vendorTotal.toLocaleString()}`,
+      subject: `💰 Vendor quote awaiting approval: ${shoot.name} — ₹${vendorTotal.toLocaleString()}`,
       html: `
         <div style="font-family: 'Segoe UI', Arial, sans-serif; max-width: 650px; margin: 0 auto; background: #ffffff; border: 1px solid #e0e0e0; border-radius: 8px;">
           <div style="padding: 30px;">
             <p style="color: #333; font-size: 16px; margin-top: 0;">Hi ${recipientName},</p>
-            <p style="color: #666; line-height: 1.6;">Gopala Media has submitted the final quote for the shoot.</p>
+            <p style="color: #666; line-height: 1.6;"><strong>${vendorName}</strong> submitted a vendor quote for this shoot. It is <strong>awaiting your approval</strong> before the shoot can go active.</p>
             
-            <div style="background: #f8f9fa; padding: 20px; border-radius: 8px; margin: 25px 0; border-left: 4px solid #28a745;">
-              <h3 style="color: #333; margin-top: 0; font-size: 14px; text-transform: uppercase; letter-spacing: 1px;">💰 QUOTE SUMMARY</h3>
+            <div style="background: #f8f9fa; padding: 20px; border-radius: 8px; margin: 25px 0; border-left: 4px solid #F2994A;">
+              <h3 style="color: #333; margin-top: 0; font-size: 14px; text-transform: uppercase; letter-spacing: 1px;">💰 VENDOR QUOTE — PENDING APPROVAL</h3>
               <table style="width: 100%; border-collapse: collapse;">
                 <tr><td style="padding: 8px 0; color: #666; width: 140px;">Shoot:</td><td style="padding: 8px 0; color: #333; font-weight: 600;">${shoot.name}</td></tr>
+                <tr><td style="padding: 8px 0; color: #666;">IP:</td><td style="padding: 8px 0; color: #333;">${shootIp}</td></tr>
                 <tr><td style="padding: 8px 0; color: #666;">Dates:</td><td style="padding: 8px 0; color: #333;">${shoot.date || shoot.dates || 'TBD'}</td></tr>
-                <tr><td style="padding: 8px 0; color: #666;">Vendor Total:</td><td style="padding: 8px 0; color: #28a745; font-weight: 700; font-size: 18px;">₹${vendorTotal.toLocaleString()}</td></tr>
-                <tr><td style="padding: 8px 0; color: #666;">Status:</td><td style="padding: 8px 0;"><span style="background: #d4edda; color: #155724; padding: 4px 12px; border-radius: 20px; font-size: 12px; font-weight: 600;">Quote Received</span></td></tr>
+                <tr><td style="padding: 8px 0; color: #666;">Vendor:</td><td style="padding: 8px 0; color: #333;">${vendorName}</td></tr>
+                <tr><td style="padding: 8px 0; color: #666;">Quoted total:</td><td style="padding: 8px 0; color: #28a745; font-weight: 700; font-size: 18px;">₹${vendorTotal.toLocaleString()}</td></tr>
+                <tr><td style="padding: 8px 0; color: #666;">Status:</td><td style="padding: 8px 0;"><span style="background: #FEF3E2; color: #856404; padding: 4px 12px; border-radius: 20px; font-size: 12px; font-weight: 600;">Pending Approval</span></td></tr>
               </table>
             </div>
             
@@ -471,18 +476,18 @@ const emailTemplates = {
             </div>
             
             <div style="background: #fff3cd; padding: 15px 20px; border-radius: 8px; margin: 25px 0; border-left: 4px solid #ffc107;">
-              <p style="color: #856404; margin: 0;">Please review the pricing. If everything looks correct, you can forward this to Swati for final financial approval.</p>
+              <p style="color: #856404; margin: 0;">Review the line items and quoted total below, then approve or reject from the approvals screen.</p>
             </div>
             
             <div style="text-align: center; margin: 30px 0;">
-              <a href="${appUrl}?shootId=${shoot.id}" 
-                 style="background: #28a745; color: white; padding: 14px 32px; text-decoration: none; border-radius: 8px; font-weight: 600; display: inline-block; margin-right: 10px;">
-                Review & Send for Approval →
+              <a href="${approveUrl}" 
+                 style="background: #2D60FF; color: white; padding: 14px 32px; text-decoration: none; border-radius: 8px; font-weight: 600; display: inline-block; margin-right: 10px;">
+                Review &amp; Approve →
               </a>
               <button 
-                onclick="navigator.clipboard.writeText('${appUrl}?shootId=${shoot.id}'); alert('Link copied!');"
+                onclick="navigator.clipboard.writeText('${approveUrl}'); alert('Link copied!');"
                 style="background: #f0f0f0; color: #333; padding: 14px 20px; text-decoration: none; border-radius: 8px; font-weight: 600; display: inline-block; cursor: pointer; border: 1px solid #ccc;">
-                Copy Link
+                Copy approval link
               </button>
             </div>
             
@@ -926,6 +931,7 @@ async function initDatabase() {
     await pool.query(`ALTER TABLE shoots ADD COLUMN IF NOT EXISTS slack_mentions JSONB DEFAULT '[]'::jsonb`).catch(() => {});
     await pool.query(`ALTER TABLE shoots ADD COLUMN IF NOT EXISTS vendor_quotes JSONB DEFAULT '[]'::jsonb`).catch(() => {});
     await pool.query(`ALTER TABLE shoots ADD COLUMN IF NOT EXISTS vendor_slot_names JSONB`).catch(() => {});
+    await pool.query(`ALTER TABLE shoots ADD COLUMN IF NOT EXISTS ip TEXT`).catch(() => {});
 
     await pool.query(`
       CREATE TABLE IF NOT EXISTS catalog_items (
@@ -1231,8 +1237,8 @@ app.post('/api/shoots', async (req, res) => {
         rejection_reason, approval_email, cancellation_reason, activities,
         email_thread_id, created_at, shoot_date, request_group_id,
         is_multi_shoot, multi_shoot_index, total_shoots_in_request, slack_approval_mentions, slack_mentions,
-        vendor_quotes, vendor_slot_names
-      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30)
+        vendor_quotes, vendor_slot_names, ip
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31)
       ON CONFLICT (id) DO UPDATE SET
         name = EXCLUDED.name,
         date = EXCLUDED.date,
@@ -1261,7 +1267,8 @@ app.post('/api/shoots', async (req, res) => {
         slack_approval_mentions = EXCLUDED.slack_approval_mentions,
         slack_mentions = EXCLUDED.slack_mentions,
         vendor_quotes = EXCLUDED.vendor_quotes,
-        vendor_slot_names = EXCLUDED.vendor_slot_names
+        vendor_slot_names = EXCLUDED.vendor_slot_names,
+        ip = EXCLUDED.ip
       RETURNING *
     `, [
       shoot.id,
@@ -1293,7 +1300,8 @@ app.post('/api/shoots', async (req, res) => {
       JSON.stringify(shoot.slack_approval_mentions || []),
       JSON.stringify(shoot.slack_mentions || []),
       JSON.stringify(shoot.vendor_quotes || []),
-      shoot.vendor_slot_names ? JSON.stringify(shoot.vendor_slot_names) : null
+      shoot.vendor_slot_names ? JSON.stringify(shoot.vendor_slot_names) : null,
+      shoot.ip ?? null
     ]);
     
     res.json(result.rows[0]);
@@ -2141,7 +2149,7 @@ app.patch('/api/users/:email/module-access', async (req, res) => {
 // ============================================
 // IT ASSETS & REPAIRS
 // ============================================
-const { REPAIR_APPROVAL_THRESHOLD } = require('./constants.json');
+const { REPAIR_APPROVAL_THRESHOLD } = require('../shared/constants.json');
 
 const REPAIR_ACTIONS = ['Repaired', 'Replaced'];
 const REPAIR_DEVICE_TYPES = ['PC', 'Laptop', 'Other'];

@@ -23,11 +23,18 @@ import {
 } from 'lucide-react';
 import type { Shoot } from '../App';
 import { useAuth } from '../context/AuthContext';
+import { ShootIpChip } from './ShootIpChip';
+import { matchesShootIpFilter, type ShootIpFilter } from '../lib/shootIp';
+import { buildVendorQuoteLink } from '../lib/shootVendorLink';
+import { shootRowActionPhase, shootsForTableRow, type ShootRow } from '../lib/shootLifecycle';
+import { apiUrl } from '../lib/api';
+import { ENABLE_VENDOR_FLOW } from '../lib/appConstants';
 
 interface MainDashboardProps {
   shoots: Shoot[];
   onSendToVendor: (shootId: string) => void;
   onOpenVendorLink: (shootId: string) => void;
+  onCancelVendorRequest: (shootId: string) => void;
   onOpenApprovals: () => void;
   onOpenInvoice: (shootId: string) => void;
   onOpenNewRequest: () => void;
@@ -55,6 +62,7 @@ export function MainDashboard({
   onOpenInvoice,
   onOpenApprovals,
   onOpenVendorLink,
+  onCancelVendorRequest,
   onOpenNewRequest,
   onOpenFinance,
   onOpenCatalog,
@@ -72,6 +80,7 @@ export function MainDashboard({
   const { moduleAccess } = useAuth();
   const [activeNav, setActiveNav] = useState<NavItem>('active');
   const [selectedFilter, setSelectedFilter] = useState<FilterType>('all');
+  const [ipFilter, setIpFilter] = useState<ShootIpFilter>('all');
   // Quick Notify state
   const [slackWebhook, setSlackWebhook] = useState('');
   const [slackMembers, setSlackMembers] = useState<{ name: string; slack_id: string }[]>([]);
@@ -82,7 +91,7 @@ export function MainDashboard({
 
   // Fetch Slack settings once
   useEffect(() => {
-    fetch('/api/slack/settings')
+    fetch(apiUrl('/api/slack/settings'))
       .then(r => r.json())
       .then(data => {
         setSlackWebhook(data.webhook_url || '');
@@ -119,7 +128,7 @@ export function MainDashboard({
     };
     const text = `${mention} — *${shoot.name}* needs your attention.\nStatus: *${statusLabel[shoot.status] || shoot.status}*\nDate: ${shoot.date}`;
     try {
-      const res = await fetch('/api/slack/notify', {
+      const res = await fetch(apiUrl('/api/slack/notify'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -288,6 +297,10 @@ export function MainDashboard({
     } else if (selectedFilter === 'pending_invoice') {
       filtered = shoots.filter(s => s.status === 'pending_invoice' && !s.invoiceFile);
     }
+
+    if (ipFilter !== 'all') {
+      filtered = filtered.filter((s) => matchesShootIpFilter(s, ipFilter));
+    }
     
     // Group multi-shoot requests
     return groupShoots(filtered);
@@ -310,7 +323,7 @@ export function MainDashboard({
       case 'with_swati':
         return { label: 'Approval Pending', bg: '#FEF3E2', color: '#F2994A' };
       case 'with_vendor':
-        return { label: 'Waiting for Quote', bg: '#F3F4F6', color: '#6B7280' };
+        return { label: 'Waiting for Quote', bg: '#FEF3C7', color: '#D97706' };
       case 'new_request':
         return { label: 'New Request', bg: '#EFF6FF', color: '#2D60FF' };
       case 'ready_for_shoot':
@@ -320,10 +333,50 @@ export function MainDashboard({
     }
   };
 
-  // Edit is available once the quote is received from media house (with_swati onwards), until invoice is uploaded
+  const [linkCopiedFor, setLinkCopiedFor] = useState<string | null>(null);
+
+  const copyVendorLink = async (row: ShootRow) => {
+    const link = buildVendorQuoteLink(row);
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(link);
+      } else {
+        const ta = document.createElement('textarea');
+        ta.value = link;
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        document.body.removeChild(ta);
+      }
+      setLinkCopiedFor(row.id);
+      window.setTimeout(() => setLinkCopiedFor(null), 2000);
+    } catch {
+      alert('Could not copy link. Please copy manually:\n\n' + link);
+    }
+  };
+
+  const canEditRow = (row: ShootRow) => {
+    if (!isAdmin || !onEditShoot) return false;
+    return shootsForTableRow(row).some(
+      (shoot) =>
+        !shoot.invoiceFile &&
+        (shoot.status === 'new_request' ||
+          shoot.status === 'with_vendor' ||
+          shoot.status === 'with_swati' ||
+          shoot.status === 'ready_for_shoot' ||
+          shoot.status === 'pending_invoice'),
+    );
+  };
+
   const canEdit = (shoot: Shoot) =>
-    isAdmin && !!onEditShoot && !shoot.invoiceFile &&
-    (shoot.status === 'with_swati' || shoot.status === 'ready_for_shoot' || shoot.status === 'pending_invoice');
+    isAdmin &&
+    !!onEditShoot &&
+    !shoot.invoiceFile &&
+    (shoot.status === 'new_request' ||
+      shoot.status === 'with_vendor' ||
+      shoot.status === 'with_swati' ||
+      shoot.status === 'ready_for_shoot' ||
+      shoot.status === 'pending_invoice');
 
   const editBtn = (shoot: Shoot) =>
     canEdit(shoot) ? (
@@ -337,11 +390,13 @@ export function MainDashboard({
       </button>
     ) : null;
 
-  const getActionButton = (shoot: Shoot) => {
-    if (shoot.status === 'pending_invoice') {
+  const getActionButton = (row: ShootRow) => {
+    const phase = shootRowActionPhase(row);
+
+    if (phase === 'pending_invoice') {
       return (
         <button
-          onClick={() => onOpenInvoice(shoot.id)}
+          onClick={() => onOpenInvoice(row.id)}
           className="px-4 py-2 rounded-lg border-2 transition-colors flex items-center gap-2 text-sm font-medium hover:bg-orange-50 whitespace-nowrap"
           style={{ borderColor: '#F2994A', color: '#F2994A' }}
         >
@@ -350,7 +405,7 @@ export function MainDashboard({
         </button>
       );
     }
-    if (shoot.status === 'with_swati') {
+    if (phase === 'pending_approval') {
       return (
         <button
           onClick={onOpenApprovals}
@@ -361,17 +416,40 @@ export function MainDashboard({
         </button>
       );
     }
-    if (shoot.status === 'with_vendor') {
+    if (phase === 'waiting_for_quote') {
       return (
-        <span className="inline-flex items-center px-3 py-1 rounded-full text-xs font-medium whitespace-nowrap" style={{ backgroundColor: '#F3F4F6', color: '#6B7280' }}>
-          Waiting for Quote
-        </span>
+        <div className="flex flex-col items-start gap-1.5">
+          <span
+            className="inline-flex items-center px-3 py-1 rounded-full text-xs font-medium whitespace-nowrap"
+            style={{ backgroundColor: '#FEF3C7', color: '#D97706' }}
+          >
+            Waiting for Quote
+          </span>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => copyVendorLink(row)}
+              className="text-xs font-medium hover:underline"
+              style={{ color: '#2563EB' }}
+            >
+              {linkCopiedFor === row.id ? 'Copied!' : 'Copy link'}
+            </button>
+            <span className="text-gray-300">|</span>
+            <button
+              type="button"
+              onClick={() => onCancelVendorRequest(row.id)}
+              className="text-xs font-medium text-gray-500 hover:text-gray-800 hover:underline"
+            >
+              Cancel vendor request
+            </button>
+          </div>
+        </div>
       );
     }
-    if (shoot.status === 'new_request') {
+    if (phase === 'send_to_vendor' && ENABLE_VENDOR_FLOW) {
       return (
         <button
-          onClick={() => onSendToVendor(shoot.id)}
+          onClick={() => onSendToVendor(row.id)}
           className="px-4 py-2 rounded-lg text-white text-sm font-medium transition-colors hover:opacity-90 whitespace-nowrap"
           style={{ backgroundColor: '#2D60FF' }}
         >
@@ -379,9 +457,15 @@ export function MainDashboard({
         </button>
       );
     }
-    if (shoot.status === 'ready_for_shoot') {
+    if (phase === 'ready_for_shoot') {
       return (
-        <span className="inline-flex items-center px-3 py-1 rounded-full text-xs font-medium whitespace-nowrap" style={{ backgroundColor: '#E8F5E9', color: '#27AE60' }}>Active Shoot</span>
+        <a
+          href={`?shootId=${encodeURIComponent(row.id)}&view=dashboard`}
+          className="text-sm font-medium hover:underline whitespace-nowrap"
+          style={{ color: '#2563EB' }}
+        >
+          View shoot
+        </a>
       );
     }
     return null;
@@ -601,8 +685,22 @@ export function MainDashboard({
             style={{ boxShadow: '0 1px 3px rgba(0,0,0,0.1)' }}
           >
             {/* Table Header */}
-            <div className="px-6 py-4 border-b border-gray-200">
+            <div className="px-6 py-4 border-b border-gray-200 flex flex-wrap items-center justify-between gap-3">
               <h2 className="text-gray-900">{getTableHeader()}</h2>
+              <label className="flex items-center gap-2 text-sm text-gray-600">
+                <select
+                  value={ipFilter}
+                  onChange={(e) => setIpFilter(e.target.value as ShootIpFilter)}
+                  className="px-3 py-1.5 border border-gray-300 rounded-lg text-sm bg-white focus:outline-none focus:ring-2 focus:ring-blue-500"
+                >
+                  <option value="all">All IPs</option>
+                  <option value="Varsity">Varsity</option>
+                  <option value="ZO">ZO</option>
+                  <option value="Zero1">Zero1</option>
+                  <option value="Other">Other</option>
+                  <option value="unassigned">Unassigned</option>
+                </select>
+              </label>
             </div>
 
             <div className="overflow-x-auto">
@@ -632,8 +730,9 @@ export function MainDashboard({
                     return (
                       <tr key={shoot.id} className="hover:bg-gray-50 transition-colors">
                         <td className="px-6 py-4">
-                          <div className="flex items-center gap-2">
+                          <div className="flex items-center gap-2 flex-wrap">
                             <span className="text-gray-900">{shoot.name}</span>
+                            <ShootIpChip ip={shoot.ip} />
                             {isGrouped && (
                               <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs bg-blue-100 text-blue-700 font-medium">
                                 +{shootCount - 1} more
@@ -666,7 +765,7 @@ export function MainDashboard({
                         </td>
                         {isAdmin && (
                           <td className="px-3 py-4 text-center">
-                            {canEdit(shoot) ? (
+                            {canEditRow(shoot as ShootRow) ? (
                               <button
                                 onClick={() => onEditShoot!(shoot.id)}
                                 className="px-3 py-1.5 rounded-lg border border-gray-300 text-gray-600 hover:bg-gray-100 transition-colors flex items-center gap-1 text-sm whitespace-nowrap mx-auto"

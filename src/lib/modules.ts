@@ -1,5 +1,7 @@
-/** Repairs at or above this rupee value need a human approval. Below it, they auto-approve. */
-export const REPAIR_APPROVAL_THRESHOLD: number = 5000;
+export {
+  REPAIR_APPROVAL_THRESHOLD,
+  SHOOT_APPROVAL_THRESHOLD,
+} from './appConstants';
 
 export type ModuleKey = 'shoots' | 'repairs';
 

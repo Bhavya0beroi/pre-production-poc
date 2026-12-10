@@ -12,9 +12,7 @@ import type {
   RepairRequest,
 } from '../services/repairService';
 
-const API_URL = import.meta.env.DEV
-  ? 'http://localhost:3001'
-  : 'https://divine-nature-production-c49a.up.railway.app';
+import { apiUrl } from '../lib/api';
 
 interface CreateRepairRequestModalProps {
   onClose: () => void;
@@ -215,7 +213,7 @@ export function CreateRepairRequestModal({ onClose, onSubmit, initialRepair = nu
   }, [isEditing]);
 
   useEffect(() => {
-    fetch(`${API_URL}/api/users`)
+    fetch(apiUrl('/api/users'))
       .then(r => (r.ok ? r.json() : []))
       .then((rows: any[]) => {
         setDirectoryUsers(

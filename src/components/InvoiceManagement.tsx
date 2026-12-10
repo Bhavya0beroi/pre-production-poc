@@ -1,13 +1,10 @@
 import { useState, useRef } from 'react';
 import { X, Upload, FileText, ExternalLink, CheckCircle, Download } from 'lucide-react';
 import type { Shoot } from '../App';
-
-const API_URL = import.meta.env.DEV
-  ? 'http://localhost:3001'
-  : 'https://divine-nature-production-c49a.up.railway.app';
+import { getApiBaseUrl } from '../lib/api';
 
 const resolveUrl = (url: string | null | undefined): string =>
-  url ? (url.startsWith('/') ? `${API_URL}${url}` : url) : '';
+  url ? (url.startsWith('/') ? `${getApiBaseUrl()}${url}` : url) : '';
 
 const MAX_PDF_BYTES = 10 * 1024 * 1024;
 

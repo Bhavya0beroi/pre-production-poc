@@ -1,6 +1,12 @@
 import React, { useState, useEffect } from 'react';
 import { ArrowLeft, Copy, Check } from 'lucide-react';
 import type { Shoot } from '../App';
+import {
+  sumVendorQuoteFromEquipment,
+  vendorQuoteLineTotal,
+  vendorQuoteQuantity,
+} from '../lib/vendorQuoteMath';
+import { getShootDayCount } from '../lib/shootDays';
 
 interface VendorQuoteFormProps {
   shoot: Shoot;
@@ -13,7 +19,6 @@ interface VendorQuoteFormProps {
 interface QuoteItem {
   id: string;
   name: string;
-  days: number;
   quantity: number;
   expectedRate: number;
   vendorRate: number;
@@ -25,6 +30,7 @@ interface ShootQuoteData {
   date: string;
   location: string;
   callTime?: string;
+  shootDayCount: number;
   items: QuoteItem[];
   notes: string;
 }
@@ -48,8 +54,8 @@ export function VendorQuoteForm({ shoot, relatedShoots = [], onSubmit, onBack, i
 
   // Generate shareable link - use requestGroupId if available, otherwise shoot id
   const vendorLink = shoot.requestGroupId 
-    ? `${window.location.origin}?vendor=${shoot.requestGroupId}`
-    : `${window.location.origin}?vendor=${shoot.id}`;
+    ? `${window.location.origin}/?vendor=${encodeURIComponent(shoot.requestGroupId)}`
+    : `${window.location.origin}/?vendor=${encodeURIComponent(shoot.id)}`;
 
   // Debug logging
   console.log('VendorQuoteForm render - shoot:', shoot.name, 'groupId:', shoot.requestGroupId);
@@ -57,7 +63,12 @@ export function VendorQuoteForm({ shoot, relatedShoots = [], onSubmit, onBack, i
   console.log('VendorQuoteForm render - allShoots count:', allShoots.length, allShoots.map(s => s.name));
 
   // Create a stable key for the shoots that changes when shoot data actually changes
-  const shootsKey = allShoots.map(s => `${s.id}:${s.name}:${s.equipment.length}`).join('|');
+  const shootsKey = allShoots
+    .map(
+      (s) =>
+        `${s.id}:${s.name}:${s.equipment.length}:${s.dateRange?.start ?? ''}:${s.dateRange?.end ?? ''}:${s.date}`,
+    )
+    .join('|');
 
   // Initialize quote data for all shoots
   useEffect(() => {
@@ -71,10 +82,10 @@ export function VendorQuoteForm({ shoot, relatedShoots = [], onSubmit, onBack, i
         date: s.date || '',
         location: s.location || '',
         callTime: s.callTime,
+        shootDayCount: getShootDayCount(s),
         items: s.equipment.map((eq, index) => ({
           id: eq.id || `item-${index}`,
           name: eq.name,
-          days: (eq as any).days || 1,
           quantity: eq.quantity || 1,
           expectedRate: eq.expectedRate || eq.dailyRate || 0,
           vendorRate: eq.vendorRate || 0
@@ -102,26 +113,41 @@ export function VendorQuoteForm({ shoot, relatedShoots = [], onSubmit, onBack, i
     );
   };
 
+  const quoteItemLineTotal = (item: QuoteItem, shootDayCount: number) =>
+    vendorQuoteLineTotal(
+      {
+        vendorRate: item.vendorRate,
+        quantity: item.quantity,
+      },
+      shootDayCount,
+    );
+
   const calculateShootTotal = (shootIndex: number) => {
     if (!shootQuotes[shootIndex]) return 0;
-    return shootQuotes[shootIndex].items.reduce((sum, item) => sum + item.vendorRate, 0);
+    const days = shootQuotes[shootIndex].shootDayCount;
+    return shootQuotes[shootIndex].items.reduce((sum, item) => sum + quoteItemLineTotal(item, days), 0);
   };
 
   const calculateGrandTotal = () => {
-    return shootQuotes.reduce((sum, quote) => 
-      sum + quote.items.reduce((itemSum, item) => itemSum + item.vendorRate, 0), 0
+    return shootQuotes.reduce(
+      (sum, quote) =>
+        sum +
+        quote.items.reduce((itemSum, item) => itemSum + quoteItemLineTotal(item, quote.shootDayCount), 0),
+      0,
     );
   };
 
   const [isSubmitting, setIsSubmitting] = useState(false);
-  
+  const [submitError, setSubmitError] = useState<string | null>(null);
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    
+
     if (shootQuotes.length === 0) {
       return;
     }
-    
+
+    setSubmitError(null);
     setIsSubmitting(true);
     
     try {
@@ -131,8 +157,14 @@ export function VendorQuoteForm({ shoot, relatedShoots = [], onSubmit, onBack, i
           id: item.id,
           vendorRate: item.vendorRate
         }));
-        const shootTotal = quote.items.reduce((sum, item) => sum + item.vendorRate, 0);
-        
+        const shootTotal = sumVendorQuoteFromEquipment(
+          quote.items.map((item) => ({
+            vendorRate: item.vendorRate,
+            quantity: item.quantity,
+          })),
+          quote.shootDayCount,
+        );
+
         await onSubmit(quote.shootId, shootTotal, globalNotes, itemizedPrices);
       }
       
@@ -140,8 +172,9 @@ export function VendorQuoteForm({ shoot, relatedShoots = [], onSubmit, onBack, i
       setSubmitted(true);
     } catch (error) {
       console.error('Error submitting quotes:', error);
-      // Still show success view - data is saved to localStorage as backup
-      setSubmitted(true);
+      setSubmitError(
+        error instanceof Error ? error.message : 'Could not save your quote. Please try again.',
+      );
     } finally {
       setIsSubmitting(false);
     }
@@ -355,25 +388,51 @@ export function VendorQuoteForm({ shoot, relatedShoots = [], onSubmit, onBack, i
                   </div>
                 </div>
               )}
-              <h3 className="text-gray-900 mb-4">
+              <h3 className="text-gray-900 mb-2">
                 {isMultiShoot ? 'Equipment List' : 'Edit Quote'}
               </h3>
-              
+              <p className="text-sm mb-4" style={{ color: '#64748B', lineHeight: 1.45 }}>
+                Enter your rate per day for one unit. Totals are calculated automatically from the
+                quantity and shoot duration.
+              </p>
+
+              <style>{`
+                .vendor-price-field:focus-within {
+                  border-color: #2563EB !important;
+                }
+                .vendor-price-input {
+                  appearance: textfield;
+                  -moz-appearance: textfield;
+                }
+                .vendor-price-input::-webkit-outer-spin-button,
+                .vendor-price-input::-webkit-inner-spin-button {
+                  -webkit-appearance: none;
+                  margin: 0;
+                }
+              `}</style>
+
               <div className="border border-gray-200 rounded-lg overflow-hidden">
                 <table className="w-full">
                   <thead className="bg-gray-50 border-b border-gray-200">
                     <tr>
                       <th className="px-2 py-2 text-left text-xs text-gray-700">Item</th>
-                      <th className="px-2 py-2 text-center text-xs text-gray-700" style={{ width: '15%' }}>Qty</th>
-                      <th className="px-2 py-2 text-right text-xs text-gray-700" style={{ width: '40%' }}>Your Price</th>
+                      <th className="px-2 py-2 text-center text-xs text-gray-700" style={{ width: '12%' }}>Qty</th>
+                      <th className="px-2 py-2 text-right text-xs text-gray-700" style={{ width: '38%' }}>Rate per day</th>
+                      <th className="px-2 py-2 text-right text-xs text-gray-700" style={{ width: '22%' }}>Line Total</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-gray-200">
-                    {activeQuote?.items.map((item) => (
+                    {activeQuote?.items.map((item) => {
+                      const qty = vendorQuoteQuantity({ quantity: item.quantity });
+                      const days = activeQuote?.shootDayCount ?? 1;
+                      const lineTotal = quoteItemLineTotal(item, days);
+                      return (
                       <tr key={item.id}>
                         <td className="px-2 py-3">
                           <div className="text-xs sm:text-sm text-gray-900 break-words leading-tight">{item.name}</div>
-                          <div className="text-[10px] sm:text-xs text-gray-500 mt-0.5">{item.days} day(s)</div>
+                          <div className="text-[10px] sm:text-xs text-gray-500 mt-0.5">
+                            {days} {days === 1 ? 'day' : 'days'}
+                          </div>
                         </td>
                         <td className="px-1 py-3 text-center">
                           <span 
@@ -383,26 +442,62 @@ export function VendorQuoteForm({ shoot, relatedShoots = [], onSubmit, onBack, i
                             {item.quantity}
                           </span>
                         </td>
-                        <td className="px-2 py-3">
-                          <input
-                            type="number"
-                            inputMode="numeric"
-                            step="100"
-                            min="0"
-                            value={item.vendorRate === 0 ? '' : item.vendorRate}
-                            onFocus={(e) => {
-                              if (item.vendorRate === 0) {
-                                e.target.value = '';
-                              }
+                        <td className="px-2 py-3 align-top">
+                          <div
+                            className="vendor-price-field flex items-stretch w-full box-border"
+                            style={{
+                              height: 42,
+                              border: '1px solid #E2E8F0',
+                              borderRadius: 8,
+                              background: '#FFFFFF',
+                              overflow: 'hidden',
                             }}
-                            onChange={(e) => updateItem(activeShootIndex, item.id, parseInt(e.target.value) || 0)}
-                            className="w-full px-2 py-2 sm:py-2.5 border-2 border-blue-300 rounded text-right text-sm sm:text-base focus:outline-none focus:border-blue-500 touch-manipulation"
-                            placeholder="₹0"
-                            style={{ minHeight: '40px' }}
-                          />
+                          >
+                            <span
+                              className="flex items-center flex-shrink-0"
+                              style={{
+                                padding: '0 10px',
+                                fontSize: 14,
+                                color: '#64748B',
+                                borderRight: '1px solid #E2E8F0',
+                                background: '#F8FAFC',
+                              }}
+                            >
+                              ₹
+                            </span>
+                            <input
+                              type="number"
+                              inputMode="numeric"
+                              step="100"
+                              min="0"
+                              value={item.vendorRate === 0 ? '' : item.vendorRate}
+                              onChange={(e) => updateItem(activeShootIndex, item.id, parseInt(e.target.value, 10) || 0)}
+                              className="vendor-price-input w-full min-w-0 border-0 outline-none text-right touch-manipulation"
+                              style={{
+                                height: 42,
+                                padding: '0 12px',
+                                fontSize: 14,
+                                color: '#0F172A',
+                                boxSizing: 'border-box',
+                              }}
+                              placeholder=""
+                              aria-label={`Rate per day for ${item.name}`}
+                            />
+                          </div>
+                          <div className="mt-1" style={{ fontSize: 12, color: '#64748B' }}>
+                            × {qty} qty × {days} {days === 1 ? 'day' : 'days'}
+                          </div>
+                        </td>
+                        <td className="px-2 py-3 text-right align-top">
+                          <span
+                            className="font-semibold tabular-nums"
+                            style={{ fontSize: 14, color: '#0F172A' }}
+                          >
+                            ₹{lineTotal.toLocaleString('en-IN')}
+                          </span>
                         </td>
                       </tr>
-                    ))}
+                    );})}
                   </tbody>
                 </table>
               </div>
@@ -473,6 +568,11 @@ export function VendorQuoteForm({ shoot, relatedShoots = [], onSubmit, onBack, i
                   : 'Submit Final Quote'
                 }
               </button>
+              {submitError ? (
+                <p className="mt-2 text-sm text-red-600" role="alert">
+                  {submitError}
+                </p>
+              ) : null}
             </div>
           </form>
         </div>

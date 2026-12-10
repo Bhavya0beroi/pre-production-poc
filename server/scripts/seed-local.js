@@ -42,14 +42,14 @@ const pool = new Pool({
 });
 
 const SHOOTS = [
-  { id: 'local-seed-1', name: 'Mutual Fund Podcast', status: 'pending_invoice', month: '2026-08', amount: 45000 },
-  { id: 'local-seed-2', name: 'Gold Loan Explainer', status: 'pending_invoice', month: '2026-09', amount: 32000 },
-  { id: 'local-seed-3', name: 'Zerodha Studio Day', status: 'ready_for_shoot', month: '2026-10', amount: 28000 },
-  { id: 'local-seed-4', name: 'Investing Series B-roll', status: 'with_swati', month: '2026-07', amount: 51000 },
-  { id: 'local-seed-5', name: 'Cyber Scam Awareness', status: 'with_vendor', month: '2026-06', amount: 22000 },
+  { id: 'local-seed-1', name: 'Mutual Fund Podcast', status: 'pending_invoice', month: '2026-08', amount: 45000, ip: 'Varsity' },
+  { id: 'local-seed-2', name: 'Gold Loan Explainer', status: 'pending_invoice', month: '2026-09', amount: 32000, ip: 'ZO' },
+  { id: 'local-seed-3', name: 'Zerodha Studio Day', status: 'ready_for_shoot', month: '2026-10', amount: 28000, ip: 'Zero1' },
+  { id: 'local-seed-4', name: 'Investing Series B-roll', status: 'with_swati', month: '2026-07', amount: 51000, ip: 'Varsity' },
+  { id: 'local-seed-5', name: 'Cyber Scam Awareness', status: 'with_vendor', month: '2026-06', amount: 22000, ip: 'ZO' },
   { id: 'local-seed-6', name: 'Office Opening', status: 'new_request', month: '2026-05', amount: 15000 },
-  { id: 'local-seed-7', name: 'Luxury Car Review', status: 'completed', month: '2026-04', amount: 38000, paid: true },
-  { id: 'local-seed-8', name: 'Varsity Live AMA', status: 'pending_invoice', month: '2026-03', amount: 41000 },
+  { id: 'local-seed-7', name: 'Luxury Car Review', status: 'completed', month: '2026-04', amount: 38000, paid: true, ip: 'Zero1' },
+  { id: 'local-seed-8', name: 'Varsity Live AMA', status: 'pending_invoice', month: '2026-03', amount: 41000, ip: 'Varsity' },
   { id: 'local-seed-9', name: 'International Trip DIY', status: 'ready_for_shoot', month: '2026-02', amount: 55000 },
   { id: 'local-seed-10', name: 'Podcast Monkey Magic', status: 'pending_invoice', month: '2026-01', amount: 29000 },
 ];
@@ -81,10 +81,11 @@ async function main() {
     await pool.query(
       `INSERT INTO shoots (
         id, name, date, duration, location, equipment, status, requestor,
-        vendor_quote, approved, approved_amount, paid, created_at
-      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
+        vendor_quote, approved, approved_amount, paid, created_at, ip
+      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
       ON CONFLICT (id) DO UPDATE SET
-        name = EXCLUDED.name, status = EXCLUDED.status, approved_amount = EXCLUDED.approved_amount, paid = EXCLUDED.paid`,
+        name = EXCLUDED.name, status = EXCLUDED.status, approved_amount = EXCLUDED.approved_amount,
+        paid = EXCLUDED.paid, ip = EXCLUDED.ip`,
       [
         s.id,
         s.name,
@@ -99,6 +100,7 @@ async function main() {
         s.amount,
         !!s.paid,
         created,
+        s.ip ?? null,
       ]
     );
   }

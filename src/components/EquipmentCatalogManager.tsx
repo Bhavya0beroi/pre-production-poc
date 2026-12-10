@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { apiUrl } from '../lib/api';
 import { 
   LayoutDashboard, 
   CheckCircle, 
@@ -120,14 +121,8 @@ export function EquipmentCatalogManager({
     onUpdateCatalog(updatedItems);
     
     // Delete from database
-    const API_URL = import.meta.env.VITE_API_URL;
-    if (!API_URL) {
-      console.warn('No API URL configured, delete only applied locally');
-      return;
-    }
-    
     try {
-      const response = await fetch(`${API_URL}/api/catalog/${id}`, {
+      const response = await fetch(apiUrl(`/api/catalog/${id}`), {
         method: 'DELETE',
         signal: AbortSignal.timeout(5000),
       });

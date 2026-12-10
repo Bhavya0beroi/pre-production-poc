@@ -1,5 +1,6 @@
 import React, { createContext, useContext, useState, useEffect } from 'react';
 import { resolveModuleAccess, type ModuleAccess } from '../lib/modules';
+import { apiUrl } from '../lib/api';
 
 export type UserRole = 'user' | 'admin' | 'super_admin';
 
@@ -40,10 +41,6 @@ const FALLBACK_USERS: { [email: string]: { password: string; role: UserRole; nam
     name: 'Admin'
   }
 };
-
-const API_URL = import.meta.env.DEV
-  ? 'http://localhost:3001'
-  : 'https://divine-nature-production-c49a.up.railway.app';
 
 const AUTH_STORAGE_KEY = 'preproduction_auth';
 
@@ -92,7 +89,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
     // Try backend login first
     try {
-      const response = await fetch(`${API_URL}/api/auth/login`, {
+      const response = await fetch(apiUrl('/api/auth/login'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email: normalizedEmail, password }),

@@ -6,7 +6,9 @@
   "scripts": {
     "start": "node index.js",
     "dev": "node index.js",
-    "seed:local": "node scripts/seed-local.js"
+    "seed:local": "node scripts/seed-local.js",
+    "report:vendor-quote-mismatch": "node scripts/report-vendor-quote-mismatch.js",
+    "report:shoot-day-count": "node scripts/report-shoot-day-count.js"
   },
   "dependencies": {
     "cors": "^2.8.5",

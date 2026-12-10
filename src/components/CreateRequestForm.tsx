@@ -1,6 +1,35 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { X, ChevronLeft, ChevronRight, ChevronDown, Calendar, Search, Plus, Camera, Trash2, Check, Aperture, Sun, Mic, Video, Clapperboard, Package, Truck, Users, Lightbulb, Monitor, HardDrive, Headphones, Radio, Zap, CheckCircle, AlertTriangle, AlertOctagon, Copy, Lock } from 'lucide-react';
+import { X, ChevronDown, Search, Plus, Camera, Trash2, Check, Aperture, Sun, Mic, Video, Clapperboard, Package, Truck, Users, Lightbulb, Monitor, HardDrive, Headphones, Radio, Zap, CheckCircle, AlertTriangle, AlertOctagon, Copy, Lock } from 'lucide-react';
 import type { CatalogItem } from './EquipmentCatalogManager';
+import { IP_PRESET_OPTIONS, resolveShootIpFromForm, type IpPreset } from '../lib/shootIp';
+import { getShootDayCount } from '../lib/shootDays';
+import { apiUrl } from '../lib/api';
+
+function getTodayIsoIst(): string {
+  const today = new Date(new Date().toLocaleString('en-US', { timeZone: 'Asia/Kolkata' }));
+  const y = today.getFullYear();
+  const m = String(today.getMonth() + 1).padStart(2, '0');
+  const d = String(today.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+const modalDateInputStyle: React.CSSProperties = {
+  height: 42,
+  width: '100%',
+  padding: '0 12px',
+  fontSize: 14,
+  border: '1px solid #E2E8F0',
+  borderRadius: 8,
+  background: '#FFFFFF',
+  boxSizing: 'border-box',
+};
+
+const modalDateInputDisabledStyle: React.CSSProperties = {
+  ...modalDateInputStyle,
+  background: '#F8FAFC',
+  color: '#94A3B8',
+  cursor: 'not-allowed',
+};
 
 interface CartItem extends CatalogItem {
   quantity: number;
@@ -9,10 +38,13 @@ interface CartItem extends CatalogItem {
 interface ShootData {
   id: string;
   shootName: string;
+  ipChoice: IpPreset | '';
+  ipCustom: string;
   location: string;
   callTime: string;
-  selectedStartDate: { day: number; month: number; year: number } | null;
-  selectedEndDate: { day: number; month: number; year: number } | null;
+  /** YYYY-MM-DD for <input type="date"> and API submit */
+  startDate: string;
+  endDate: string;
   cart: CartItem[];
 }
 
@@ -24,11 +56,7 @@ interface CreateRequestFormProps {
 }
 
 export function CreateRequestForm({ onClose, onSubmit, catalogItems, onAddCatalogItem }: CreateRequestFormProps) {
-  // Get current date in India timezone (IST)
-  const today = new Date(new Date().toLocaleString('en-US', { timeZone: 'Asia/Kolkata' }));
-  const currentDay = today.getDate();
-  const currentMonth = today.getMonth();
-  const currentYear = today.getFullYear();
+  const todayIsoIst = getTodayIsoIst();
 
   // Shared fields
   const [requestorName, setRequestorName] = useState('');
@@ -49,10 +77,7 @@ export function CreateRequestForm({ onClose, onSubmit, catalogItems, onAddCatalo
 
   useEffect(() => {
     // Load configured Slack mentions from backend settings
-    const API_URL = import.meta.env.DEV
-      ? 'http://localhost:3001'
-      : 'https://divine-nature-production-c49a.up.railway.app';
-    fetch(`${API_URL}/api/slack/settings`)
+    fetch(apiUrl('/api/slack/settings'))
       .then(r => r.ok ? r.json() : null)
       .then(data => {
         if (data?.mentions?.length) {
@@ -83,21 +108,19 @@ export function CreateRequestForm({ onClose, onSubmit, catalogItems, onAddCatalo
     {
       id: '1',
       shootName: '',
+      ipChoice: '',
+      ipCustom: '',
       location: '',
       callTime: '',
-      selectedStartDate: null,
-      selectedEndDate: null,
+      startDate: '',
+      endDate: '',
       cart: []
     }
   ]);
   const [activeShootIndex, setActiveShootIndex] = useState(0);
-  
-  // Calendar states (per active shoot)
-  const [showStartCalendar, setShowStartCalendar] = useState(false);
-  const [showEndCalendar, setShowEndCalendar] = useState(false);
-  const [startCalendarMonth, setStartCalendarMonth] = useState({ month: currentMonth, year: currentYear });
-  const [endCalendarMonth, setEndCalendarMonth] = useState({ month: currentMonth, year: currentYear });
-  
+  const [highlightMissingFields, setHighlightMissingFields] = useState(false);
+  const locationInputRef = useRef<HTMLInputElement>(null);
+
   // Search and category states
   const [searchQuery, setSearchQuery] = useState('');
   const [expandedCategories, setExpandedCategories] = useState<Set<string>>(new Set());
@@ -128,25 +151,6 @@ export function CreateRequestForm({ onClose, onSubmit, catalogItems, onAddCatalo
   
   // Prevent double submission
   const [isSubmitting, setIsSubmitting] = useState(false);
-  
-  // Refs for click-outside detection
-  const startCalendarRef = useRef<HTMLDivElement>(null);
-  const endCalendarRef = useRef<HTMLDivElement>(null);
-  
-  // Click outside to close calendars
-  useEffect(() => {
-    const handleClickOutside = (event: MouseEvent) => {
-      if (startCalendarRef.current && !startCalendarRef.current.contains(event.target as Node)) {
-        setShowStartCalendar(false);
-      }
-      if (endCalendarRef.current && !endCalendarRef.current.contains(event.target as Node)) {
-        setShowEndCalendar(false);
-      }
-    };
-    
-    document.addEventListener('mousedown', handleClickOutside);
-    return () => document.removeEventListener('mousedown', handleClickOutside);
-  }, []);
 
   // Update callTime when time inputs change (debounced to avoid loops)
   useEffect(() => {
@@ -159,11 +163,13 @@ export function CreateRequestForm({ onClose, onSubmit, catalogItems, onAddCatalo
         const currentCallTime = shoots[activeShootIndex].callTime;
         if (currentCallTime !== formattedTime) {
           const timeoutId = setTimeout(() => {
-            setShoots(prevShoots => {
-              const updatedShoots = [...prevShoots];
-              updatedShoots[activeShootIndex].callTime = formattedTime;
-              return updatedShoots;
-            });
+            setShoots((prevShoots) =>
+              prevShoots.map((shoot, idx) =>
+                idx === activeShootIndex
+                  ? { ...shoot, callTime: formattedTime }
+                  : shoot,
+              ),
+            );
           }, 100);
           return () => clearTimeout(timeoutId);
         }
@@ -222,11 +228,13 @@ export function CreateRequestForm({ onClose, onSubmit, catalogItems, onAddCatalo
     const newShoot: ShootData = {
       id: Date.now().toString(),
       shootName: '',
+      ipChoice: '',
+      ipCustom: '',
       location: '',
       callTime: '',
       // Copy dates from first shoot - multi-shoots are for same day
-      selectedStartDate: firstShoot.selectedStartDate ? { ...firstShoot.selectedStartDate } : null,
-      selectedEndDate: firstShoot.selectedEndDate ? { ...firstShoot.selectedEndDate } : null,
+      startDate: firstShoot.startDate,
+      endDate: firstShoot.endDate,
       cart: []
     };
     setShoots([...shoots, newShoot]);
@@ -242,8 +250,8 @@ export function CreateRequestForm({ onClose, onSubmit, catalogItems, onAddCatalo
       const firstShoot = shoots[0];
       const needsUpdate = shoots.some((shoot, index) => {
         if (index === 0) return false;
-        const startDiff = JSON.stringify(shoot.selectedStartDate) !== JSON.stringify(firstShoot.selectedStartDate);
-        const endDiff = JSON.stringify(shoot.selectedEndDate) !== JSON.stringify(firstShoot.selectedEndDate);
+        const startDiff = shoot.startDate !== firstShoot.startDate;
+        const endDiff = shoot.endDate !== firstShoot.endDate;
         return startDiff || endDiff;
       });
 
@@ -252,13 +260,26 @@ export function CreateRequestForm({ onClose, onSubmit, catalogItems, onAddCatalo
           if (index === 0) return shoot;
           return {
             ...shoot,
-            selectedStartDate: firstShoot.selectedStartDate ? { ...firstShoot.selectedStartDate } : null,
-            selectedEndDate: firstShoot.selectedEndDate ? { ...firstShoot.selectedEndDate } : null,
+            startDate: firstShoot.startDate,
+            endDate: firstShoot.endDate,
           };
         }));
       }
     }
-  }, [shoots[0]?.selectedStartDate, shoots[0]?.selectedEndDate, shoots.length]);
+  }, [shoots[0]?.startDate, shoots[0]?.endDate, shoots.length]);
+
+  const setActiveStartDate = (value: string) => {
+    setShoots((prev) =>
+      prev.map((shoot, idx) => {
+        if (idx !== activeShootIndex) return shoot;
+        const next = { ...shoot, startDate: value };
+        if (next.endDate && value && next.endDate < value) {
+          next.endDate = '';
+        }
+        return next;
+      }),
+    );
+  };
 
   // Remove shoot
   const removeShoot = (index: number) => {
@@ -338,24 +359,13 @@ export function CreateRequestForm({ onClose, onSubmit, catalogItems, onAddCatalo
     setShowAddEquipmentModal(false);
   };
 
-  const monthNames = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
-  const monthNamesShort = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-  const dayNames = ['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'];
-
-  const dateToTimestamp = (date: { day: number; month: number; year: number }) => {
-    return new Date(date.year, date.month, date.day).getTime();
-  };
-
-  const calculateDays = (shoot: ShootData) => {
-    if (shoot.selectedStartDate && shoot.selectedEndDate) {
-      const start = new Date(shoot.selectedStartDate.year, shoot.selectedStartDate.month, shoot.selectedStartDate.day);
-      const end = new Date(shoot.selectedEndDate.year, shoot.selectedEndDate.month, shoot.selectedEndDate.day);
-      const diffTime = Math.abs(end.getTime() - start.getTime());
-      const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24)) + 1;
-      return Math.max(1, diffDays);
-    }
-    return 1;
-  };
+  const calculateDays = (shoot: ShootData) =>
+    getShootDayCount({
+      dateRange:
+        shoot.startDate && shoot.endDate
+          ? { start: shoot.startDate, end: shoot.endDate }
+          : undefined,
+    });
 
   const calculateShootTotal = (shoot: ShootData) => {
     const days = calculateDays(shoot);
@@ -392,11 +402,6 @@ export function CreateRequestForm({ onClose, onSubmit, catalogItems, onAddCatalo
     }
   };
 
-  const formatDate = (date: { day: number; month: number; year: number } | null) => {
-    if (!date) return '';
-    return `${monthNamesShort[date.month]} ${date.day}`;
-  };
-
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     
@@ -413,8 +418,8 @@ export function CreateRequestForm({ onClose, onSubmit, catalogItems, onAddCatalo
       // Generate a unique request group ID for multi-shoot requests
       const requestGroupId = shoots.length > 1 ? `group-${Date.now()}` : undefined;
       
-      // Use the approval emails array (already parsed as chips)
-      const parsedApprovalEmails = approvalEmails;
+      commitPendingApprovalEmail();
+      const parsedApprovalEmails = resolveApprovalEmailsForValidation();
       
       console.log('📧 Form submission - Approval emails:', parsedApprovalEmails);
       console.log('   Type:', Array.isArray(parsedApprovalEmails) ? 'Array' : 'String');
@@ -422,15 +427,15 @@ export function CreateRequestForm({ onClose, onSubmit, catalogItems, onAddCatalo
       
       // Submit all shoots as part of one request
       const shootsData = shoots.map(shoot => {
-        const days = calculateDays(shoot);
         return {
           shootName: shoot.shootName,
           location: shoot.location,
           callTime: shoot.callTime,
-          startDate: shoot.selectedStartDate ? `${shoot.selectedStartDate.year}-${String(shoot.selectedStartDate.month + 1).padStart(2, '0')}-${String(shoot.selectedStartDate.day).padStart(2, '0')}` : '',
-          endDate: shoot.selectedEndDate ? `${shoot.selectedEndDate.year}-${String(shoot.selectedEndDate.month + 1).padStart(2, '0')}-${String(shoot.selectedEndDate.day).padStart(2, '0')}` : '',
-          equipment: shoot.cart.map(item => ({ ...item, days, expectedRate: item.dailyRate })),
+          startDate: shoot.startDate,
+          endDate: shoot.endDate,
+          equipment: shoot.cart.map(item => ({ ...item, expectedRate: item.dailyRate })),
           totalBudget: calculateShootTotal(shoot),
+          ip: resolveShootIpFromForm(shoot.ipChoice, shoot.ipCustom),
         };
       });
 
@@ -481,40 +486,6 @@ export function CreateRequestForm({ onClose, onSubmit, catalogItems, onAddCatalo
       // Reset submitting state on error so user can retry
       setIsSubmitting(false);
     }
-  };
-
-  // Calendar generation for any month/year
-  const generateCalendar = (month: number, year: number) => {
-    const firstDay = new Date(year, month, 1);
-    const lastDay = new Date(year, month + 1, 0);
-    const daysInMonth = lastDay.getDate();
-    const startingDayOfWeek = firstDay.getDay();
-    
-    return { daysInMonth, startingDayOfWeek };
-  };
-
-  const isDateDisabled = (day: number, month: number, year: number, isEndDate: boolean = false) => {
-    const dateTimestamp = new Date(year, month, day).getTime();
-    const todayTimestamp = new Date(currentYear, currentMonth, currentDay).setHours(0, 0, 0, 0);
-    
-    if (dateTimestamp < todayTimestamp) {
-      return true;
-    }
-    
-    if (isEndDate && activeShoot.selectedStartDate) {
-      const startTimestamp = dateToTimestamp(activeShoot.selectedStartDate);
-      if (dateTimestamp < startTimestamp) {
-        return true;
-      }
-    }
-    
-    return false;
-  };
-
-  const canNavigatePrev = (calendarMonth: { month: number; year: number }) => {
-    if (calendarMonth.year > currentYear) return true;
-    if (calendarMonth.year === currentYear && calendarMonth.month > currentMonth) return true;
-    return false;
   };
 
   // Filter equipment based on search
@@ -584,7 +555,11 @@ export function CreateRequestForm({ onClose, onSubmit, catalogItems, onAddCatalo
 
   const addEmailChip = (email: string) => {
     const trimmedEmail = email.trim();
-    if (trimmedEmail && !approvalEmails.includes(trimmedEmail)) {
+    if (
+      trimmedEmail &&
+      isValidEmail(trimmedEmail) &&
+      !approvalEmails.includes(trimmedEmail)
+    ) {
       setApprovalEmails([...approvalEmails, trimmedEmail]);
       setEmailInput('');
     }
@@ -625,41 +600,80 @@ export function CreateRequestForm({ onClose, onSubmit, catalogItems, onAddCatalo
     }
   };
 
-  // Check if form is valid
-  const isFormValid = () => {
-    if (!requestorName) {
-      console.log('Validation failed: No requestor name');
-      return false;
+  const resolveApprovalEmailsForValidation = (): string[] => {
+    const emails = [...approvalEmails];
+    const pending = emailInput.trim();
+    if (pending && isValidEmail(pending) && !emails.includes(pending)) {
+      emails.push(pending);
     }
-    if (approvalEmails.length === 0) {
-      console.log('Validation failed: No approval emails');
-      return false;
+    return emails;
+  };
+
+  const collectFormValidationErrors = (): string[] => {
+    const errors: string[] = [];
+    if (!requestorName.trim()) {
+      errors.push('Requestor Name');
     }
-    const allShootsValid = shoots.every(shoot => {
-      const isValid = shoot.shootName && shoot.location && shoot.cart.length > 0 && 
-        shoot.selectedStartDate && shoot.selectedEndDate;
-      if (!isValid) {
-        console.log('Shoot validation failed:', {
-          shootName: shoot.shootName,
-          location: shoot.location,
-          cartLength: shoot.cart.length,
-          startDate: shoot.selectedStartDate,
-          endDate: shoot.selectedEndDate
-        });
+
+    const pending = emailInput.trim();
+    const emailsForCheck = resolveApprovalEmailsForValidation();
+    if (emailsForCheck.length === 0) {
+      if (pending && !isValidEmail(pending)) {
+        errors.push('Approval Email (use a valid address, then press Enter)');
+      } else {
+        errors.push('At least one Approval Email (type address and press Enter)');
       }
-      return isValid;
+    }
+
+    shoots.forEach((shoot, index) => {
+      const label = shoots.length > 1 ? `Shoot ${index + 1} — ` : '';
+      if (!shoot.shootName.trim()) errors.push(`${label}Shoot Name`);
+      if (!shoot.ipChoice) errors.push(`${label}IP / Channel`);
+      if (shoot.ipChoice === 'Other' && !shoot.ipCustom.trim()) {
+        errors.push(`${label}Specify IP (Other)`);
+      }
+      if (!shoot.location.trim()) errors.push(`${label}Location`);
+      if (!shoot.startDate) errors.push(`${label}Start Date`);
+      if (!shoot.endDate) errors.push(`${label}End Date`);
+      if (shoot.cart.length === 0) errors.push(`${label}At least one equipment item`);
     });
-    return allShootsValid;
+
+    return errors;
+  };
+
+  const isFormValid = () => collectFormValidationErrors().length === 0;
+
+  const commitPendingApprovalEmail = () => {
+    const pending = emailInput.trim();
+    if (pending && isValidEmail(pending)) {
+      addEmailChip(pending);
+    }
+  };
+
+  const focusFirstMissingField = (errors: string[]) => {
+    const first = errors[0] || '';
+    if (first.includes('Location')) {
+      locationInputRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      locationInputRef.current?.focus();
+    }
   };
 
   return (
     <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center p-4 z-50">
       <div 
-        className="bg-white rounded-2xl w-full max-w-6xl h-[90vh] flex flex-col overflow-hidden"
-        style={{ boxShadow: '0 25px 80px rgba(0,0,0,0.3)' }}
+        className="bg-white w-full flex flex-col overflow-hidden"
+        style={{
+          boxShadow: '0 25px 80px rgba(0,0,0,0.3)',
+          maxWidth: 1200,
+          maxHeight: '90vh',
+          borderRadius: 16,
+        }}
       >
         {/* Header */}
-        <div className="px-8 py-5 border-b border-gray-200 flex items-center justify-between bg-white">
+        <div
+          className="flex items-center justify-between bg-white flex-shrink-0"
+          style={{ padding: '20px 24px', borderBottom: '1px solid #E2E8F0' }}
+        >
           <div>
             <h2 className="text-xl text-gray-900">Create New Request</h2>
             <p className="text-sm text-gray-500 mt-0.5">
@@ -671,12 +685,18 @@ export function CreateRequestForm({ onClose, onSubmit, catalogItems, onAddCatalo
           </button>
         </div>
 
-        {/* Main Content */}
-        <div className="flex-1 flex overflow-hidden">
-          {/* Left Section - Request Details */}
-          <div className="w-1/2 flex flex-col bg-white border-r border-gray-200">
+        {/* Body — two scroll columns */}
+        <div
+          className="flex-1 min-h-0 bg-white"
+          style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', height: '100%', minHeight: 0 }}
+        >
+          {/* Left — request details */}
+          <div
+            className="min-h-0 min-w-0 overflow-y-auto overflow-x-hidden box-border flex flex-col"
+            style={{ padding: 24, gap: 18 }}
+          >
             {/* Shared Fields Section */}
-            <div className="px-8 py-4 border-b border-gray-100 bg-gray-50">
+            <div className="w-full box-border bg-gray-50 rounded-xl p-4">
               <div className="grid grid-cols-2 gap-4">
                 <div>
                   <label className="block text-xs text-gray-500 mb-1">Requestor Name</label>
@@ -691,6 +711,7 @@ export function CreateRequestForm({ onClose, onSubmit, catalogItems, onAddCatalo
                 <div>
                   <label className="block text-xs text-gray-500 mb-1">
                     Approval Email(s)
+                    <span className="text-red-500"> *</span>
                     <span className="text-gray-400 ml-1">(Press Enter to add)</span>
                   </label>
                   <div className="w-full min-h-[42px] max-h-[120px] overflow-y-auto px-3 py-1.5 border border-gray-300 rounded-lg focus-within:ring-2 focus-within:ring-blue-500 text-sm flex flex-wrap gap-1.5 items-center">
@@ -858,101 +879,175 @@ export function CreateRequestForm({ onClose, onSubmit, catalogItems, onAddCatalo
                   )}
                 </div>
               </div>
-              </div>
-
-            {/* Shoot Tabs */}
-            <div className="px-8 py-3 border-b border-gray-200 bg-white">
-              <div className="flex items-center gap-2 flex-wrap">
-                {shoots.map((shoot, index) => (
-                  <div 
-                    key={shoot.id}
-                    className="flex items-center"
-                  >
-                    <button
-                      onClick={() => setActiveShootIndex(index)}
-                      className={`px-4 py-2 rounded-lg text-sm font-medium transition-all flex items-center gap-2 ${
-                        activeShootIndex === index
-                          ? 'bg-blue-500 text-white'
-                          : 'bg-gray-100 text-gray-600 hover:bg-gray-200'
-                      }`}
-                    >
-                      {shoot.shootName ? (
-                        <span>{shoot.shootName.length > 15 ? shoot.shootName.substring(0, 15) + '...' : shoot.shootName}</span>
-                      ) : (
-                        <span>Shoot {index + 1}</span>
-                      )}
-                    </button>
-                    {shoots.length > 1 && (
-                      <button
-                        onClick={() => removeShoot(index)}
-                        className="ml-1 p-1 rounded hover:bg-red-100 transition-colors"
-                        title="Remove shoot"
-                      >
-                        <X className="w-4 h-4 text-red-500" />
-                      </button>
-                    )}
-                  </div>
-                ))}
-                <button
-                  onClick={addShoot}
-                  className="px-3 py-2 rounded-lg text-sm font-medium bg-green-50 text-green-600 hover:bg-green-100 transition-all flex items-center gap-1"
-                >
-                  <Plus className="w-4 h-4" />
-                  Add Shoot
-                </button>
-              </div>
-              
-              {/* Copy equipment option */}
-              {shoots.length > 1 && (
-                <div className="mt-2 flex items-center gap-2">
-                  <span className="text-xs text-gray-500">Copy equipment from:</span>
-                  {shoots.map((shoot, index) => 
-                    index !== activeShootIndex && shoot.cart.length > 0 && (
-                      <button
-                        key={shoot.id}
-                        onClick={() => copyEquipmentFrom(index)}
-                        className="text-xs px-2 py-1 rounded bg-gray-100 text-gray-600 hover:bg-gray-200 flex items-center gap-1"
-                      >
-                        <Copy className="w-3 h-3" />
-                        Shoot {index + 1}
-                      </button>
-                    )
-                  )}
-                </div>
-              )}
             </div>
 
-            {/* Active Shoot Details */}
-            <div className="flex-1 overflow-y-auto px-8 py-4">
-              <div className="space-y-4">
-              {/* Shoot Name */}
-                <div>
+            {/* Shoot tabs — in document flow; sticky keeps visible while scrolling */}
+            <div
+              className="w-full box-border static"
+              style={{
+                display: 'flex',
+                flexWrap: 'wrap',
+                gap: 8,
+                marginBottom: 18,
+                position: 'sticky',
+                top: 0,
+                zIndex: 5,
+                background: '#ffffff',
+                paddingBottom: 4,
+              }}
+            >
+              {shoots.map((shoot, index) => (
+                <div key={shoot.id} className="flex items-start gap-1">
+                  <button
+                    type="button"
+                    onClick={() => setActiveShootIndex(index)}
+                    style={{
+                      padding: '10px 16px',
+                      borderRadius: 8,
+                      border: 'none',
+                      cursor: 'pointer',
+                      background: activeShootIndex === index ? '#EFF6FF' : 'transparent',
+                      color: activeShootIndex === index ? '#2563EB' : '#64748B',
+                      textAlign: 'left',
+                    }}
+                  >
+                    <div className="text-sm font-medium leading-tight">
+                      {shoot.shootName
+                        ? shoot.shootName.length > 18
+                          ? `${shoot.shootName.substring(0, 18)}…`
+                          : shoot.shootName
+                        : `Shoot ${index + 1}`}
+                    </div>
+                    <div className="text-xs mt-1 font-medium">
+                      ₹{calculateShootTotal(shoot).toLocaleString()}
+                    </div>
+                  </button>
+                  {shoots.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={() => removeShoot(index)}
+                      className="mt-2 p-1 rounded hover:bg-red-50 transition-colors"
+                      title="Remove shoot"
+                    >
+                      <X className="w-4 h-4 text-red-500" />
+                    </button>
+                  )}
+                </div>
+              ))}
+              <button
+                type="button"
+                onClick={addShoot}
+                className="flex items-center gap-1 text-sm font-medium text-green-600 hover:text-green-700"
+                style={{ padding: '10px 16px', borderRadius: 8 }}
+              >
+                <Plus className="w-4 h-4" />
+                Add Shoot
+              </button>
+            </div>
+
+            {shoots.length > 1 && (
+              <div className="w-full box-border flex flex-wrap items-center gap-2 -mt-2">
+                <span className="text-xs text-gray-500">Copy equipment from:</span>
+                {shoots.map((shoot, index) =>
+                  index !== activeShootIndex && shoot.cart.length > 0 ? (
+                    <button
+                      key={shoot.id}
+                      type="button"
+                      onClick={() => copyEquipmentFrom(index)}
+                      className="text-xs px-2 py-1 rounded bg-gray-100 text-gray-600 hover:bg-gray-200 flex items-center gap-1"
+                    >
+                      <Copy className="w-3 h-3" />
+                      Shoot {index + 1}
+                    </button>
+                  ) : null
+                )}
+              </div>
+            )}
+
+            <div
+              className="w-full box-border flex flex-col"
+              style={{ gap: 18, borderTop: '1px solid #E2E8F0', paddingTop: 18 }}
+            >
+              <div className="w-full box-border">
                   <label className="block text-xs text-gray-500 mb-1">Shoot Name</label>
                 <input
                   type="text"
                     value={activeShoot.shootName}
                     onChange={(e) => updateActiveShoot('shootName', e.target.value)}
                   placeholder="e.g., Diwali Ad Campaign"
-                    className="w-full px-3 py-2.5 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    className="w-full box-border px-3 py-2.5 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
                 />
               </div>
 
-              {/* Location */}
-                <div>
-                  <label className="block text-xs text-gray-500 mb-1">Location</label>
+              <div
+                className="w-full box-border"
+                style={{
+                  display: 'grid',
+                  gridTemplateColumns: activeShoot.ipChoice === 'Other' ? '1fr 1fr' : '1fr',
+                  gap: 16,
+                }}
+              >
+                <div className="w-full box-border min-w-0">
+                  <label className="block text-xs text-gray-500 mb-1">IP / Channel</label>
+                  <select
+                    value={activeShoot.ipChoice}
+                    onChange={(e) => updateActiveShoot('ipChoice', e.target.value as IpPreset | '')}
+                    className="w-full box-border px-3 py-2.5 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    required
+                  >
+                    <option value="">Select IP…</option>
+                    {IP_PRESET_OPTIONS.map((opt) => (
+                      <option key={opt} value={opt}>{opt}</option>
+                    ))}
+                  </select>
+                </div>
+                {activeShoot.ipChoice === 'Other' && (
+                  <div className="w-full box-border min-w-0">
+                    <label className="block text-xs text-gray-500 mb-1">Specify IP</label>
+                    <input
+                      type="text"
+                      value={activeShoot.ipCustom}
+                      onChange={(e) => updateActiveShoot('ipCustom', e.target.value)}
+                      placeholder="Enter channel name"
+                      className="w-full box-border px-3 py-2.5 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
+                      required
+                    />
+                  </div>
+                )}
+              </div>
+
+              <div className="w-full box-border">
+                <label className="block text-xs text-gray-500 mb-1">
+                  Location <span className="text-red-500">*</span>
+                </label>
                 <input
+                  ref={locationInputRef}
                   type="text"
-                    value={activeShoot.location}
-                    onChange={(e) => updateActiveShoot('location', e.target.value)}
+                  value={activeShoot.location}
+                  onChange={(e) => {
+                    updateActiveShoot('location', e.target.value);
+                    if (e.target.value.trim()) {
+                      setHighlightMissingFields(false);
+                    }
+                  }}
                   placeholder="e.g., Studio 5, Mumbai"
-                    className="w-full px-3 py-2.5 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  className="w-full box-border px-3 py-2.5 border rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  style={{
+                    borderColor:
+                      highlightMissingFields && !activeShoot.location.trim()
+                        ? '#DC2626'
+                        : '#D1D5DB',
+                  }}
                 />
+                {highlightMissingFields && !activeShoot.location.trim() && (
+                  <p className="text-xs text-red-600 mt-1">Location is required.</p>
+                )}
               </div>
 
               {/* Call Time - Manual Input */}
-              <div>
+              <div className="w-full box-border">
                 <label className="block text-xs text-gray-500 mb-1">Call Time</label>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-nowrap items-center gap-2 w-full box-border">
                   <input
                     type="text"
                     value={timeHour}
@@ -981,317 +1076,90 @@ export function CreateRequestForm({ onClose, onSubmit, catalogItems, onAddCatalo
                 </div>
               </div>
 
-                {/* Date Selection */}
-                <div className="grid grid-cols-2 gap-4">
-                  {/* Locked Date Notice for multi-shoots */}
-                  {areDatesLocked && (
-                    <div className="col-span-2 mb-2 p-3 bg-blue-50 border border-blue-200 rounded-lg flex items-center gap-2">
-                      <Lock className="w-4 h-4 text-blue-600" />
-                      <span className="text-sm text-blue-700">
-                        Dates are locked to match Shoot 1 (same day shoots)
-                      </span>
-                    </div>
-                  )}
-                  
-                  {/* Start Date */}
-                  <div className="relative" ref={startCalendarRef}>
-                    <label className="block text-xs text-gray-500 mb-1">Start Date</label>
-                      <button
-                        type="button"
-                        disabled={areDatesLocked}
-                        onClick={() => {
-                          if (areDatesLocked) return;
-                        // If opening calendar and there's a selected date, navigate to that month
-                        if (!showStartCalendar && activeShoot.selectedStartDate) {
-                          setStartCalendarMonth({ 
-                            month: activeShoot.selectedStartDate.month, 
-                            year: activeShoot.selectedStartDate.year 
-                          });
-                        }
-                          setShowStartCalendar(!showStartCalendar);
-                          setShowEndCalendar(false);
-                        }}
-                      className={`w-full px-3 py-2.5 border rounded-lg text-left flex items-center justify-between transition-colors ${
-                        areDatesLocked 
-                          ? 'bg-gray-100 border-gray-200 cursor-not-allowed' 
-                          : 'border-gray-300 hover:border-gray-400'
-                      }`}
-                      >
-                      <span className={activeShoot.selectedStartDate ? 'text-gray-900' : 'text-gray-400'}>
-                        {activeShoot.selectedStartDate ? formatDate(activeShoot.selectedStartDate) : 'Select date'}
-                      </span>
-                      {areDatesLocked ? (
-                        <Lock className="w-4 h-4 text-gray-400" />
-                      ) : (
-                        <Calendar className="w-4 h-4 text-gray-400" />
-                      )}
-                      </button>
-
-                    {showStartCalendar && (
-                      <div className="absolute top-full left-0 mt-2 bg-white rounded-2xl shadow-xl border border-gray-100 p-5 z-50" style={{ width: '340px' }}>
-                        <div className="flex items-center justify-between mb-4">
-                          <div className="flex items-center gap-2">
-                            <span className="text-lg font-semibold text-gray-900">
-                              {monthNames[startCalendarMonth.month]}
-                            </span>
-                            <span className="text-lg text-gray-400">
-                              {startCalendarMonth.year}
-                            </span>
-                          </div>
-                          <div className="flex items-center gap-1">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                if (canNavigatePrev(startCalendarMonth)) {
-                                  if (startCalendarMonth.month === 0) {
-                                    setStartCalendarMonth({ month: 11, year: startCalendarMonth.year - 1 });
-                                  } else {
-                                    setStartCalendarMonth({ ...startCalendarMonth, month: startCalendarMonth.month - 1 });
-                                  }
-                                }
-                              }}
-                              className={`p-1.5 rounded-lg transition-colors ${canNavigatePrev(startCalendarMonth) ? 'hover:bg-gray-100' : 'opacity-30 cursor-not-allowed'}`}
-                              disabled={!canNavigatePrev(startCalendarMonth)}
-                            >
-                              <ChevronLeft className="w-5 h-5 text-gray-600" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                if (startCalendarMonth.month === 11) {
-                                  setStartCalendarMonth({ month: 0, year: startCalendarMonth.year + 1 });
-                                } else {
-                                  setStartCalendarMonth({ ...startCalendarMonth, month: startCalendarMonth.month + 1 });
-                                }
-                              }}
-                              className="p-1.5 hover:bg-gray-100 rounded-lg transition-colors"
-                            >
-                              <ChevronRight className="w-5 h-5 text-gray-600" />
-                            </button>
-                          </div>
-                        </div>
-                        <div className="grid grid-cols-7 gap-0 mb-2">
-                          {['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map(day => (
-                            <div key={day} className="text-center text-sm font-medium text-gray-400 py-2">{day}</div>
-                          ))}
-                        </div>
-                        <div className="grid grid-cols-7 gap-0">
-                          {(() => {
-                            const { daysInMonth, startingDayOfWeek } = generateCalendar(startCalendarMonth.month, startCalendarMonth.year);
-                            const days: React.ReactNode[] = [];
-                            for (let i = 0; i < startingDayOfWeek; i++) {
-                              days.push(<div key={`empty-${i}`} />);
-                            }
-                            for (let day = 1; day <= daysInMonth; day++) {
-                              const isDisabled = isDateDisabled(day, startCalendarMonth.month, startCalendarMonth.year);
-                              const isSelected = activeShoot.selectedStartDate?.day === day && 
-                                               activeShoot.selectedStartDate?.month === startCalendarMonth.month &&
-                                               activeShoot.selectedStartDate?.year === startCalendarMonth.year;
-                              const isToday = day === currentDay && 
-                                             startCalendarMonth.month === currentMonth && 
-                                             startCalendarMonth.year === currentYear;
-                              days.push(
-                                <button
-                                  key={day}
-                                  type="button"
-                                  disabled={isDisabled}
-                                  onClick={() => {
-                                    updateActiveShoot('selectedStartDate', { day, month: startCalendarMonth.month, year: startCalendarMonth.year });
-                                    if (activeShoot.selectedEndDate) {
-                                      const newStartTimestamp = new Date(startCalendarMonth.year, startCalendarMonth.month, day).getTime();
-                                      const endTimestamp = dateToTimestamp(activeShoot.selectedEndDate);
-                                      if (newStartTimestamp > endTimestamp) {
-                                        updateActiveShoot('selectedEndDate', null);
-                                      }
-                                    }
-                                    setShowStartCalendar(false);
-                                  }}
-                                  className={`w-10 h-10 text-sm rounded-full transition-all flex items-center justify-center ${
-                                    isDisabled 
-                                      ? 'text-gray-300 cursor-not-allowed opacity-50' 
-                                      : isSelected
-                                        ? 'bg-violet-500 text-white font-medium'
-                                        : isToday
-                                          ? 'border-2 border-violet-300 text-gray-900 font-medium'
-                                          : 'hover:bg-gray-100 text-gray-700'
-                                  }`}
-                                >
-                                  {day}
-                                </button>
-                              );
-                            }
-                            return days;
-                          })()}
-                        </div>
-                      </div>
-                    )}
-                  </div>
-
-                  {/* End Date */}
-                  <div className="relative" ref={endCalendarRef}>
-                    <label className="block text-xs text-gray-500 mb-1">End Date</label>
-                      <button
-                        type="button"
-                        disabled={areDatesLocked}
-                        onClick={() => {
-                          if (areDatesLocked) return;
-                        // If opening calendar and there's a selected date, navigate to that month
-                        if (!showEndCalendar && activeShoot.selectedEndDate) {
-                          setEndCalendarMonth({ 
-                            month: activeShoot.selectedEndDate.month, 
-                            year: activeShoot.selectedEndDate.year 
-                          });
-                        } else if (!showEndCalendar && activeShoot.selectedStartDate) {
-                          // If no end date but start date exists, show start date's month
-                          setEndCalendarMonth({ 
-                            month: activeShoot.selectedStartDate.month, 
-                            year: activeShoot.selectedStartDate.year 
-                          });
-                        }
-                          setShowEndCalendar(!showEndCalendar);
-                          setShowStartCalendar(false);
-                        }}
-                      className={`w-full px-3 py-2.5 border rounded-lg text-left flex items-center justify-between transition-colors ${
-                        areDatesLocked 
-                          ? 'bg-gray-100 border-gray-200 cursor-not-allowed' 
-                          : 'border-gray-300 hover:border-gray-400'
-                      }`}
-                      >
-                      <span className={activeShoot.selectedEndDate ? 'text-gray-900' : 'text-gray-400'}>
-                        {activeShoot.selectedEndDate ? formatDate(activeShoot.selectedEndDate) : 'Select date'}
-                      </span>
-                      {areDatesLocked ? (
-                        <Lock className="w-4 h-4 text-gray-400" />
-                      ) : (
-                        <Calendar className="w-4 h-4 text-gray-400" />
-                      )}
-                      </button>
-
-                    {showEndCalendar && (
-                      <div className="absolute top-full left-0 mt-2 bg-white rounded-2xl shadow-xl border border-gray-100 p-5 z-50" style={{ width: '340px' }}>
-                        <div className="flex items-center justify-between mb-4">
-                          <div className="flex items-center gap-2">
-                            <span className="text-lg font-semibold text-gray-900">
-                              {monthNames[endCalendarMonth.month]}
-                            </span>
-                            <span className="text-lg text-gray-400">
-                              {endCalendarMonth.year}
-                            </span>
-                          </div>
-                          <div className="flex items-center gap-1">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                if (canNavigatePrev(endCalendarMonth)) {
-                                  if (endCalendarMonth.month === 0) {
-                                    setEndCalendarMonth({ month: 11, year: endCalendarMonth.year - 1 });
-                                  } else {
-                                    setEndCalendarMonth({ ...endCalendarMonth, month: endCalendarMonth.month - 1 });
-                                  }
-                                }
-                              }}
-                              className={`p-1.5 rounded-lg transition-colors ${canNavigatePrev(endCalendarMonth) ? 'hover:bg-gray-100' : 'opacity-30 cursor-not-allowed'}`}
-                              disabled={!canNavigatePrev(endCalendarMonth)}
-                            >
-                              <ChevronLeft className="w-5 h-5 text-gray-600" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                if (endCalendarMonth.month === 11) {
-                                  setEndCalendarMonth({ month: 0, year: endCalendarMonth.year + 1 });
-                                } else {
-                                  setEndCalendarMonth({ ...endCalendarMonth, month: endCalendarMonth.month + 1 });
-                                }
-                              }}
-                              className="p-1.5 hover:bg-gray-100 rounded-lg transition-colors"
-                            >
-                              <ChevronRight className="w-5 h-5 text-gray-600" />
-                            </button>
-                          </div>
-                        </div>
-                        <div className="grid grid-cols-7 gap-0 mb-2">
-                          {['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map(day => (
-                            <div key={day} className="text-center text-sm font-medium text-gray-400 py-2">{day}</div>
-                          ))}
-                        </div>
-                        <div className="grid grid-cols-7 gap-0">
-                          {(() => {
-                            const { daysInMonth, startingDayOfWeek } = generateCalendar(endCalendarMonth.month, endCalendarMonth.year);
-                            const days: React.ReactNode[] = [];
-                            for (let i = 0; i < startingDayOfWeek; i++) {
-                              days.push(<div key={`empty-${i}`} />);
-                            }
-                            for (let day = 1; day <= daysInMonth; day++) {
-                              const isDisabled = isDateDisabled(day, endCalendarMonth.month, endCalendarMonth.year, true);
-                              const isSelected = activeShoot.selectedEndDate?.day === day && 
-                                               activeShoot.selectedEndDate?.month === endCalendarMonth.month &&
-                                               activeShoot.selectedEndDate?.year === endCalendarMonth.year;
-                              const isToday = day === currentDay && 
-                                             endCalendarMonth.month === currentMonth && 
-                                             endCalendarMonth.year === currentYear;
-                              days.push(
-                                <button
-                                  key={day}
-                                  type="button"
-                                  disabled={isDisabled}
-                                  onClick={() => {
-                                    updateActiveShoot('selectedEndDate', { day, month: endCalendarMonth.month, year: endCalendarMonth.year });
-                                    setShowEndCalendar(false);
-                                  }}
-                                  className={`w-10 h-10 text-sm rounded-full transition-all flex items-center justify-center ${
-                                    isDisabled 
-                                      ? 'text-gray-300 cursor-not-allowed opacity-50' 
-                                      : isSelected
-                                        ? 'bg-violet-500 text-white font-medium'
-                                        : isToday
-                                          ? 'border-2 border-violet-300 text-gray-900 font-medium'
-                                          : 'hover:bg-gray-100 text-gray-700'
-                                  }`}
-                                >
-                                  {day}
-                                </button>
-                              );
-                            }
-                            return days;
-                          })()}
-                        </div>
-                      </div>
-                    )}
-                  </div>
+              {areDatesLocked && (
+                <div className="w-full box-border p-3 bg-blue-50 border border-blue-200 rounded-lg flex items-center gap-2">
+                  <Lock className="w-4 h-4 text-blue-600 flex-shrink-0" />
+                  <span className="text-sm text-blue-700">
+                    Dates are locked to match Shoot 1 (same day shoots)
+                  </span>
                 </div>
+              )}
 
-                {/* Shoot Summary Card */}
-                <div className="p-4 rounded-xl border border-gray-200 bg-gray-50">
-                  <div className="flex items-center justify-between">
-                    <div>
+              <div
+                className="w-full box-border"
+                style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16 }}
+              >
+                <div className="w-full box-border min-w-0">
+                  <label className="block text-xs text-gray-500 mb-1">
+                    Start Date <span className="text-red-500">*</span>
+                  </label>
+                  <input
+                    type="date"
+                    value={activeShoot.startDate}
+                    min={todayIsoIst}
+                    disabled={areDatesLocked}
+                    onChange={(e) => setActiveStartDate(e.target.value)}
+                    style={areDatesLocked ? modalDateInputDisabledStyle : modalDateInputStyle}
+                    onFocus={(e) => {
+                      if (!areDatesLocked) e.currentTarget.style.borderColor = '#2563EB';
+                    }}
+                    onBlur={(e) => {
+                      e.currentTarget.style.borderColor = '#E2E8F0';
+                    }}
+                  />
+                </div>
+                <div className="w-full box-border min-w-0">
+                  <label className="block text-xs text-gray-500 mb-1">
+                    End Date <span className="text-red-500">*</span>
+                  </label>
+                  <input
+                    type="date"
+                    value={activeShoot.endDate}
+                    min={activeShoot.startDate || todayIsoIst}
+                    disabled={areDatesLocked}
+                    onChange={(e) => updateActiveShoot('endDate', e.target.value)}
+                    style={areDatesLocked ? modalDateInputDisabledStyle : modalDateInputStyle}
+                    onFocus={(e) => {
+                      if (!areDatesLocked) e.currentTarget.style.borderColor = '#2563EB';
+                    }}
+                    onBlur={(e) => {
+                      e.currentTarget.style.borderColor = '#E2E8F0';
+                    }}
+                  />
+                </div>
+              </div>
+
+                <div className="w-full box-border p-4 rounded-xl border border-gray-200 bg-gray-50">
+                  <div className="flex items-center justify-between gap-4 w-full box-border">
+                    <div className="min-w-0">
                       <div className="text-xs text-gray-500">This Shoot Total</div>
                       <div className="text-xl font-semibold" style={{ color: getBudgetStatus(calculateShootTotal(activeShoot)).color }}>
                         ₹{calculateShootTotal(activeShoot).toLocaleString()}
                       </div>
                     </div>
-                    <div className="text-right">
+                    <div className="text-right flex-shrink-0">
                       <div className="text-xs text-gray-500">Items</div>
                       <div className="text-lg font-medium text-gray-900">
                         {activeShoot.cart.reduce((sum, item) => sum + item.quantity, 0)}
                       </div>
                     </div>
-                    <div className="text-right">
+                    <div className="text-right flex-shrink-0">
                       <div className="text-xs text-gray-500">Days</div>
                       <div className="text-lg font-medium text-gray-900">
                         {calculateDays(activeShoot)}
                       </div>
+                    </div>
                   </div>
                 </div>
-              </div>
-              </div>
             </div>
           </div>
 
-          {/* Right Section - Equipment Selection */}
-          <div className="w-1/2 flex flex-col bg-white">
-            {/* Equipment Selection Header & Search - Fixed */}
-            <div className="px-8 py-4 border-b border-gray-100">
+          {/* Right — equipment */}
+          <div
+            className="min-h-0 min-w-0 flex flex-col bg-white box-border overflow-hidden"
+            style={{ borderLeft: '1px solid #E2E8F0', padding: 24, paddingBottom: 0 }}
+          >
+            <div className="flex-shrink-0 box-border w-full">
               <div className="flex items-center justify-between mb-3">
                 <h3 className="text-gray-900 font-medium">Select Equipment</h3>
                 <span className="text-sm text-gray-500">{activeShoot.cart.length} selected</span>
@@ -1320,8 +1188,7 @@ export function CreateRequestForm({ onClose, onSubmit, catalogItems, onAddCatalo
               </button>
             </div>
             
-            {/* Equipment Categories Accordion - Scrollable */}
-            <div className="flex-1 overflow-y-auto px-8 py-4">
+            <div className="flex-1 min-h-0 overflow-y-auto box-border w-full" style={{ paddingTop: 16, paddingBottom: 24 }}>
                     <div className="space-y-3">
                 {Object.entries(groupedEquipment).map(([category, items]) => {
                   const isExpanded = expandedCategories.has(category);
@@ -1436,34 +1303,11 @@ export function CreateRequestForm({ onClose, onSubmit, catalogItems, onAddCatalo
           </div>
         </div>
 
-        {/* Footer */}
-        <div className="px-8 py-4 border-t border-gray-200 bg-white flex items-center gap-6">
-          {/* Shoots Summary - Clickable */}
-          {shoots.length > 1 && (
-            <div className="flex items-center gap-2">
-              {shoots.map((shoot, index) => (
-                <button 
-                  key={shoot.id}
-                  type="button"
-                  onClick={() => setActiveShootIndex(index)}
-                  className={`text-center px-4 py-2 rounded-lg transition-all cursor-pointer ${
-                    index === activeShootIndex 
-                      ? 'ring-2 ring-blue-500 ring-offset-1' 
-                      : 'hover:bg-gray-100'
-                  }`}
-                  style={{ backgroundColor: index === activeShootIndex ? '#EFF6FF' : '#F9FAFB' }}
-                >
-                  <div className="text-xs text-gray-500">Shoot {index + 1}</div>
-                  <div className="text-sm font-medium text-gray-900">
-                    ₹{calculateShootTotal(shoot).toLocaleString()}
-                  </div>
-                </button>
-              ))}
-            </div>
-          )}
-          
-          <div className="flex-1" />
-          
+        {/* Footer — full-width sibling of body grid */}
+        <div
+          className="flex-shrink-0 w-full bg-white flex items-center gap-6 flex-wrap justify-end"
+          style={{ borderTop: '1px solid #E2E8F0', padding: '16px 24px' }}
+        >
           {/* Grand Total with Budget Status */}
           <div className="text-right">
             {(() => {
@@ -1507,11 +1351,18 @@ export function CreateRequestForm({ onClose, onSubmit, catalogItems, onAddCatalo
                 return;
               }
               
-              if (!isFormValid()) {
-                console.log('Form is not valid');
-                alert('Please fill in all required fields:\n- Requestor Name\n- At least one Approval Email\n- Shoot Name\n- Location\n- Start Date\n- End Date\n- At least one equipment item');
+              const validationErrors = collectFormValidationErrors();
+              if (validationErrors.length > 0) {
+                console.log('Form is not valid', validationErrors);
+                setHighlightMissingFields(true);
+                focusFirstMissingField(validationErrors);
+                alert(
+                  `Please fix the following:\n\n${validationErrors.map((e) => `• ${e}`).join('\n')}`,
+                );
                 return;
               }
+              setHighlightMissingFields(false);
+              commitPendingApprovalEmail();
               
               console.log('Form is valid, calling handleSubmit');
               handleSubmit(e);

@@ -36,13 +36,15 @@ import {
   slackInvoiceUploaded,
   slackPaymentCompleted,
 } from './services/slackService';
+import { sumVendorQuoteFromEquipment } from './lib/vendorQuoteMath';
+import { formatShootDateLabel, getShootDayCount } from './lib/shootDays';
+import { getShootsInRequestGroup } from './lib/shootVendorLink';
+import { clearVendorRatesFromEquipment } from './lib/shootLifecycle';
+import { ENABLE_VENDOR_CONFIRM } from './lib/appConstants';
+import { applyShootTransition, transitionShoot } from './lib/shootTransition';
+import { apiUrl, getApiBaseUrl } from './lib/api';
 
-// API URL Configuration
-// In production (Railway), use the production API
-// In development (localhost), use local API
-const API_URL = import.meta.env.DEV 
-  ? 'http://localhost:3001' 
-  : 'https://divine-nature-production-c49a.up.railway.app';
+const API_URL = getApiBaseUrl();
 
 export type ShootStatus = 
   | 'new_request' 
@@ -71,13 +73,17 @@ export interface Shoot {
   duration: string;
   location: string;
   callTime?: string; // NEW: Call time for the shoot
+  ip?: string | null;
   equipment: Equipment[];
   status: ShootStatus;
   requestor: {
     name: string;
     avatar: string;
     email?: string;
+    dateRange?: { start: string; end: string };
   };
+  /** ISO shoot span (mirrors requestor.dateRange when loaded from API). */
+  dateRange?: { start: string; end: string };
   vendorQuote?: {
     amount: number;
     notes: string;
@@ -183,9 +189,11 @@ function formatApiShootRow(s: any): Shoot {
     duration: s.duration,
     location: s.location,
     callTime: s.call_time,
+    ip: s.ip ?? null,
     equipment: s.equipment || [],
     status: s.status,
     requestor: s.requestor,
+    dateRange: s.requestor?.dateRange,
     vendorQuote: s.vendor_quote,
     approved: s.approved,
     approvedAmount: s.approved_amount,
@@ -477,7 +485,7 @@ function AppContent() {
       new_request: `🔔 ACTION REQUIRED: New Shoot Request - ${shootName}`,
       new_request_multi: `🔔 ACTION REQUIRED: New Equipment Request - ${shootName}`,
       sent_to_vendor: `🔗 Action Required: Send vendor link for ${shootName}`,
-      quote_submitted: `✅ Vendor Quote Received: ${shootName}`,
+      quote_submitted: `💰 Vendor quote awaiting approval: ${shootName}`,
       approved: `🎉 Quote Approved: ${shootName} - Ready for Shoot`,
       rejected: `❌ Quote Rejected: ${shootName} - Revision Required`,
       invoice_reminder: `⏰ Invoice Reminder: ${shootName} - Please upload invoice`,
@@ -514,6 +522,10 @@ function AppContent() {
       approvedAmount: additionalData?.quoteAmount || 0,
       recipientName: recipientName,
     };
+    if (emailType === 'quote_submitted') {
+      (shootData as Shoot).ip = (shootData as Shoot).ip ?? existingShootForData?.ip ?? null;
+      (shootData as any).vendorName = 'Gopala Media';
+    }
 
     // For Gmail threading: ensure all emails in a request group have the same subject
     // ONLY for multi-shoot requests (where shoots are intentionally grouped)
@@ -585,7 +597,7 @@ function AppContent() {
         
         
         
-        const response = await fetch(`${API_URL}/api/email/send`, {
+        const response = await fetch(apiUrl('/api/email/send'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -837,8 +849,8 @@ function AppContent() {
 
       try {
         const shootsUrl = vendorShootId && !isAuthenticated
-          ? `${API_URL}/api/vendor/shoots/${encodeURIComponent(vendorShootId)}`
-          : `${API_URL}/api/shoots`;
+          ? apiUrl(`/api/vendor/shoots/${encodeURIComponent(vendorShootId)}`)
+          : apiUrl('/api/shoots');
 
         // Fetch shoots and catalog in PARALLEL for faster loading
         const [shootsResponse, catalogResponse] = await Promise.all([
@@ -849,7 +861,7 @@ function AppContent() {
           }),
           vendorShootId && !isAuthenticated
             ? Promise.resolve({ ok: false, status: 204 } as Response)
-            : fetch(`${API_URL}/api/catalog`, {
+            : fetch(apiUrl('/api/catalog'), {
                 signal: timeoutSignal(8000)
               })
         ]);
@@ -908,6 +920,36 @@ function AppContent() {
     loadDataFromAPI();
   }, [isAuthenticated, user?.email, vendorShootId]);
 
+  useEffect(() => {
+    if (!isAuthenticated || !API_URL) return;
+
+    const refreshShootsFromApi = async () => {
+      try {
+        const res = await fetch(apiUrl('/api/shoots'), {
+          headers: { Accept: 'application/json' },
+        });
+        if (!res.ok) return;
+        const data = await res.json();
+        if (Array.isArray(data)) {
+          setShoots(data.map(formatApiShootRow));
+        }
+      } catch {
+        /* non-critical — keep current list */
+      }
+    };
+
+    const onFocus = () => {
+      if (document.visibilityState === 'visible') refreshShootsFromApi();
+    };
+
+    window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onFocus);
+    return () => {
+      window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onFocus);
+    };
+  }, [isAuthenticated]);
+
   // Persist catalog to localStorage (and Supabase if configured)
   useEffect(() => {
     saveToStorage(STORAGE_KEYS.CATALOG, catalogItems);
@@ -926,7 +968,7 @@ function AppContent() {
   // Helper function to save shoot to API
   const saveShootToAPI = async (shoot: Shoot) => {
     if (!API_URL) return;
-    
+
     const dbShoot = {
       id: shoot.id,
       name: shoot.name,
@@ -934,11 +976,12 @@ function AppContent() {
       duration: shoot.duration,
       location: shoot.location,
       call_time: shoot.callTime,
+      ip: shoot.ip ?? null,
       equipment: shoot.equipment,
       status: shoot.status,
       requestor: shoot.requestor,
       vendor_quote: shoot.vendorQuote,
-      approved: shoot.approved,
+      approved: shoot.approved === true,
       approved_amount: shoot.approvedAmount,
       // Never POST embedded PDF base64 — use POST /api/shoots/:id/invoice for files
       invoice_file: shoot.invoiceFile
@@ -965,7 +1008,7 @@ function AppContent() {
     };
 
     try {
-      const response = await fetch(`${API_URL}/api/shoots`, {
+      const response = await fetch(apiUrl('/api/shoots'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(dbShoot),
@@ -978,7 +1021,19 @@ function AppContent() {
       } else {
         const errorText = await response.text();
         console.error('API save failed with status:', response.status, errorText);
-        throw new Error(`API error: ${response.status}`);
+        let message = `API error: ${response.status}`;
+        try {
+          const body = JSON.parse(errorText);
+          message = body.error || body.details || message;
+        } catch {
+          if (errorText.trim()) message = `${message} — ${errorText.slice(0, 200)}`;
+        }
+        if (response.status === 404) {
+          message =
+            'Could not reach the ShootFlow API (404). In a second terminal run: npm run dev:api — ' +
+            'and keep npm run dev on port 3000. If port 3001 shows a blank Vite page, ignore it; the API uses 3002.';
+        }
+        throw new Error(message);
       }
     } catch (error) {
       console.error('API save error:', error);
@@ -999,7 +1054,7 @@ function AppContent() {
     };
 
     try {
-      const response = await fetch(`${API_URL}/api/catalog`, {
+      const response = await fetch(apiUrl('/api/catalog'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(dbItem),
@@ -1052,7 +1107,7 @@ function AppContent() {
 
 
       // Use bulk endpoint for efficiency with increased timeout
-      const response = await fetch(`${API_URL}/api/catalog/bulk`, {
+      const response = await fetch(apiUrl('/api/catalog/bulk'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(dbItems),
@@ -1156,8 +1211,7 @@ function AppContent() {
               emailTriggered: false,
             };
             return {
-              ...shoot,
-              status: 'pending_invoice' as ShootStatus,
+              ...applyShootTransition(shoot, { type: 'shoot_end_date_passed' }),
               activities: [...(shoot.activities || []), newActivity],
             };
           }
@@ -1240,41 +1294,150 @@ function AppContent() {
     setSendToVendorShootId(shootId);
   };
 
+  /** Gated by ENABLE_VENDOR_CONFIRM in SendToVendorConfirmModal — do not call when flag is false. */
   const handleConfirmSendToVendor = async () => {
+    if (!ENABLE_VENDOR_CONFIRM) return;
     if (!sendToVendorShootId) return;
-    
-    const shoot = shoots.find(s => s.id === sendToVendorShootId);
-    if (shoot) {
-      // Update status to with_vendor
-      const updatedShoot = { ...shoot, status: 'with_vendor' as ShootStatus };
-      
-      // Save to API first
-      await saveShootToAPI(updatedShoot);
-      
-      setShoots(prev => prev.map(s => 
-        s.id === sendToVendorShootId ? updatedShoot : s
-      ));
-      
-      // Trigger email notification to vendor with link
-      triggerEmail(
-        sendToVendorShootId, 
-        shoot.name, 
-        'sent_to_vendor', 
-        shoot.requestor.email || 'anish@company.com'
-      );
-      
-      addActivityToShoot(sendToVendorShootId, 'Sent to Vendor', 'Equipment request sent to Gopala Media for quotation.');
-      
-      // Close modal
+
+    const shoot = shoots.find((s) => s.id === sendToVendorShootId);
+    if (!shoot) return;
+
+    const targets = getShootsInRequestGroup(shoots, shoot).filter((s) => s.status === 'new_request');
+    if (targets.length === 0) {
       setSendToVendorShootId(null);
+      return;
     }
+
+    try {
+      for (const s of targets) {
+        const next = applyShootTransition(s, { type: 'sent_to_vendor' });
+        await saveShootToAPI(next);
+      }
+    } catch (error) {
+      console.error('Failed to mark shoot(s) sent to vendor:', error);
+      alert(
+        'Failed to save. The shoot was not marked as sent to vendor.\n\n' +
+          (error instanceof Error ? error.message : 'Unknown error'),
+      );
+      return;
+    }
+
+    const targetIds = new Set(targets.map((s) => s.id));
+    setShoots((prev) =>
+      prev.map((s) =>
+        targetIds.has(s.id) ? applyShootTransition(s, { type: 'sent_to_vendor' }) : s,
+      ),
+    );
+
+    triggerEmail(
+      shoot.id,
+      shoot.isMultiShoot ? `${targets.length} Shoots` : shoot.name,
+      'sent_to_vendor',
+      shoot.requestor.email || 'anish@company.com',
+    );
+
+    targets.forEach((s) => {
+      addActivityToShoot(s.id, 'Sent to Vendor', 'Equipment request sent to Gopala Media for quotation.');
+    });
+
+    setSendToVendorShootId(null);
   };
 
-  // Track pending quote submissions for batch email
-  const pendingQuoteSubmissions = React.useRef<{ shootId: string; shoot: Shoot; amount: number }[]>([]);
+  const handleCancelVendorRequest = async (shootId: string) => {
+    const shoot = shoots.find((s) => s.id === shootId);
+    if (!shoot) return;
+
+    const targets = getShootsInRequestGroup(shoots, shoot).filter((s) => s.status === 'with_vendor');
+    if (targets.length === 0) return;
+
+    const confirmed = window.confirm(
+      'Cancel this vendor request? The shoot will return to New Request and you can send it to a vendor again.',
+    );
+    if (!confirmed) return;
+
+    try {
+      for (const s of targets) {
+        const updated: Shoot = {
+          ...applyShootTransition(s, { type: 'vendor_request_cancelled' }),
+          vendorQuote: undefined,
+          rejectionReason: undefined,
+          equipment: clearVendorRatesFromEquipment(s.equipment),
+        };
+        await saveShootToAPI(updated);
+      }
+    } catch (error) {
+      console.error('Failed to cancel vendor request:', error);
+      alert(
+        'Could not cancel vendor request.\n\n' +
+          (error instanceof Error ? error.message : 'Unknown error'),
+      );
+      return;
+    }
+
+    const targetIds = new Set(targets.map((s) => s.id));
+    setShoots((prev) =>
+      prev.map((s) => {
+        if (!targetIds.has(s.id)) return s;
+        return {
+          ...applyShootTransition(s, { type: 'vendor_request_cancelled' }),
+          vendorQuote: undefined,
+          rejectionReason: undefined,
+          equipment: clearVendorRatesFromEquipment(s.equipment),
+        };
+      }),
+    );
+
+    targets.forEach((s) => {
+      addActivityToShoot(s.id, 'Vendor Request Cancelled', 'Returned to New Request — ready to send to vendor again.');
+    });
+  };
+
+  const notifyShootAutoApproved = (savedShoot: Shoot, shootId: string, quoteAmount: number) => {
+    triggerEmail(
+      shootId,
+      savedShoot.name,
+      'approved',
+      savedShoot.requestor.email || DEFAULT_RECIPIENTS.admin,
+      {
+        dates: savedShoot.date,
+        location: savedShoot.location,
+        quoteAmount,
+        shoot: savedShoot,
+      },
+    );
+
+    addActivityToShoot(
+      shootId,
+      'Quote Auto-Approved',
+      `Quote under ₹5,000 — approved automatically. Amount: ₹${quoteAmount.toLocaleString()}`,
+    );
+
+    getSlackSettings().then((sl) => {
+      if (!sl.webhook_url) return;
+      const mentions =
+        savedShoot.slackMentions && savedShoot.slackMentions.length > 0
+          ? savedShoot.slackMentions
+          : sl.mentions;
+      slackQuoteApproved(
+        sl.webhook_url,
+        {
+          id: shootId,
+          name: savedShoot.name,
+          dates: savedShoot.date || savedShoot.dates || '—',
+          amount: quoteAmount,
+        },
+        mentions,
+      ).catch(() => {});
+    });
+  };
+
+  // Track pending quote submissions for batch email (approval-required only)
+  const pendingQuoteSubmissions = React.useRef<
+    { shootId: string; shoot: Shoot; amount: number }[]
+  >([]);
   const quoteSubmissionTimer = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   
-  const handleVendorSubmit = async (shootId: string, amount: number, notes: string, itemizedPrices?: { id: string; vendorRate: number }[]) => {
+  const handleVendorSubmit = async (shootId: string, _amount: number, notes: string, itemizedPrices?: { id: string; vendorRate: number }[]) => {
     const shoot = shoots.find(s => s.id === shootId);
     if (!shoot) {
       console.error('Shoot not found:', shootId);
@@ -1286,37 +1449,49 @@ function AppContent() {
       if (itemizedPrices && itemizedPrices.length > 0) {
       updatedEquipment = shoot.equipment.map(eq => {
           const priceInfo = itemizedPrices.find(p => p.id === eq.id);
-          return priceInfo ? { ...eq, vendorRate: priceInfo.vendorRate } : eq;
+          return priceInfo
+            ? {
+                ...eq,
+                vendorRate: priceInfo.vendorRate,
+                dailyRate: priceInfo.vendorRate,
+              }
+            : eq;
         });
       }
-      
-    const updatedShoot = { 
-      ...shoot, 
-        status: 'with_swati' as ShootStatus,
-        equipment: updatedEquipment,
-        vendorQuote: { amount, notes }
-      };
-    
-    // Save to API first
+
+    const shootDays = getShootDayCount(shoot);
+    const quoteAmount = sumVendorQuoteFromEquipment(updatedEquipment, shootDays);
+    const statusFields = transitionShoot(shoot, {
+      type: 'vendor_quote_saved',
+      quoteTotal: quoteAmount,
+    });
+    const needsApproval = statusFields.status === 'with_swati';
+
+    const updatedShoot: Shoot = {
+      ...shoot,
+      equipment: updatedEquipment,
+      vendorQuote: { amount: quoteAmount, notes },
+      status: statusFields.status,
+      approved: statusFields.approved,
+      approvedAmount: statusFields.approvedAmount,
+    };
+
     try {
       await saveShootToAPI(updatedShoot);
     } catch (error) {
       console.error('API save failed:', error);
-      
-      // In PRODUCTION, show error and stop (vendor quote must be saved to database)
-      // In DEVELOPMENT, continue (allow testing without backend)
-      if (!import.meta.env.DEV) {
-        alert('Failed to save vendor quote to database. Please try again.\n\nError: ' + (error instanceof Error ? error.message : 'Unknown error'));
-        return;
-      }
-      
+      throw new Error(
+        error instanceof Error ? error.message : 'Failed to save vendor quote to database',
+      );
     }
-    
-    // Update local state after successful API save
-    setShoots(prev => prev.map(s => s.id === shootId ? updatedShoot : s));
-    
-    // Add to pending submissions (for batch email)
-    pendingQuoteSubmissions.current.push({ shootId, shoot: updatedShoot, amount });
+
+    setShoots((prev) => prev.map((s) => (s.id === shootId ? updatedShoot : s)));
+
+    if (needsApproval) {
+      pendingQuoteSubmissions.current.push({ shootId, shoot: updatedShoot, amount: quoteAmount });
+    } else {
+      notifyShootAutoApproved(updatedShoot, shootId, quoteAmount);
+    }
     
     // Clear any existing timer and set a new one
     // This ensures we wait for all shoots to be submitted before sending ONE email
@@ -1390,8 +1565,12 @@ function AppContent() {
       }
       
       // Add activity to each shoot
-      submissions.forEach(s => {
-        addActivityToShoot(s.shootId, 'Quote Submitted', `Vendor submitted quote: ₹${s.amount.toLocaleString()}`);
+      submissions.forEach((s) => {
+        addActivityToShoot(
+          s.shootId,
+          'Quote Submitted',
+          `Vendor submitted quote: ₹${s.amount.toLocaleString()}`,
+        );
       });
 
       // Slack: notify approval reviewer — use per-shoot tag set at request time, then global fallback
@@ -1409,6 +1588,8 @@ function AppContent() {
             name: s.shoot.name,
             dates: s.shoot.date || s.shoot.dates || '—',
             amount: s.amount,
+            ip: s.shoot.ip,
+            vendorName: 'Gopala Media',
           }, approvalMentions).catch(() => {});
         });
       });
@@ -1428,12 +1609,14 @@ function AppContent() {
       throw new Error('Shoot not found');
     }
     
-    const updatedShoot = { 
-      ...shoot, 
-            status: 'ready_for_shoot' as ShootStatus,
-            approved: true,
-      approvedAmount: shoot.vendorQuote?.amount
-    };
+    const approvedAmount =
+      shoot.vendorQuote?.amount ??
+      sumVendorQuoteFromEquipment(shoot.equipment, getShootDayCount(shoot));
+
+    const updatedShoot = applyShootTransition(shoot, {
+      type: 'approved',
+      approvedAmount,
+    });
     
     // Save to API first
     try {
@@ -1487,11 +1670,10 @@ function AppContent() {
       throw new Error('Shoot not found');
     }
     
-    const updatedShoot = { 
-      ...shoot, 
-            status: 'with_vendor' as ShootStatus,
-            rejectionReason: reason,
-            vendorQuote: undefined
+    const updatedShoot = {
+      ...applyShootTransition(shoot, { type: 'quote_rejected' }),
+      rejectionReason: reason,
+      vendorQuote: undefined,
     };
     
     // Save to API first
@@ -1546,10 +1728,10 @@ function AppContent() {
     const formData = new FormData();
     formData.append('invoice', file);
 
-    const response = await fetch(
-      `${API_URL}/api/shoots/${encodeURIComponent(shootId)}/invoice`,
-      { method: 'POST', body: formData }
-    );
+    const response = await fetch(apiUrl(`/api/shoots/${encodeURIComponent(shootId)}/invoice`), {
+      method: 'POST',
+      body: formData,
+    });
 
     if (!response.ok) {
       let message = `Request failed (${response.status})`;
@@ -1619,10 +1801,9 @@ function AppContent() {
     const shoot = shoots.find(s => s.id === shootId);
     if (!shoot) return;
     
-    const updatedShoot = { 
-      ...shoot, 
-            status: 'completed' as ShootStatus,
-            paid: true
+    const updatedShoot = {
+      ...applyShootTransition(shoot, { type: 'marked_paid' }),
+      paid: true,
     };
     
     // Save to API first
@@ -1663,7 +1844,7 @@ function AppContent() {
 
   const fetchFullShoot = async (shootId: string): Promise<Shoot | null> => {
     try {
-      const res = await fetch(`${API_URL}/api/shoots/${encodeURIComponent(shootId)}`);
+      const res = await fetch(apiUrl(`/api/shoots/${encodeURIComponent(shootId)}`));
       if (!res.ok) return null;
       const full = formatApiShootRow(await res.json());
       setShoots(prev => prev.map(s => (s.id === shootId ? full : s)));
@@ -1691,14 +1872,22 @@ function AppContent() {
       : nameParts[0].substring(0, 2).toUpperCase();
 
     const shootId = `${baseTimestamp}${shootData.multiShootIndex !== undefined ? `-${shootData.multiShootIndex}` : ''}`;
-    
+
+    const dateRange =
+      shootData.startDate && shootData.endDate
+        ? { start: shootData.startDate, end: shootData.endDate }
+        : undefined;
+    const shootDays = dateRange ? getShootDayCount({ dateRange }) : 1;
+
     return {
       id: shootId,
       name: shootData.shootName,
-      date: `${new Date(shootData.startDate).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })} - ${new Date(shootData.endDate).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}`,
-      duration: shootData.equipment.length > 0 ? `${shootData.equipment[0].days} Days` : '1 Day',
+      date: dateRange ? formatShootDateLabel(dateRange.start, dateRange.end) : '',
+      duration: `${shootDays} Days`,
       location: shootData.location,
       callTime: shootData.callTime,
+      ip: shootData.ip ?? null,
+      dateRange,
       equipment: shootData.equipment.map((item: any) => ({
         id: item.id,
         name: item.name,
@@ -1707,11 +1896,12 @@ function AppContent() {
         category: item.category,
         expectedRate: item.dailyRate || 0,
       })),
-      status: 'new_request',
+      ...transitionShoot({} as Shoot, { type: 'created' }),
       requestor: {
         name: shootData.requestorName,
         avatar: avatar,
         email: shootData.requestorEmail || 'anish@company.com',
+        ...(dateRange ? { dateRange } : {}),
       },
       approvalEmail: shootData.approvalEmail,
       createdAt: new Date(),
@@ -1779,8 +1969,8 @@ function AppContent() {
       // Format shoot data for email template
       const shootsForEmail = requestData.shoots.map((s: any) => ({
         name: s.shootName,
-        date: `${new Date(s.startDate).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })} - ${new Date(s.endDate).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}`,
-        dates: `${new Date(s.startDate).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })} - ${new Date(s.endDate).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}`,
+        date: formatShootDateLabel(s.startDate, s.endDate),
+        dates: formatShootDateLabel(s.startDate, s.endDate),
         requestor: { name: s.requestorName || 'Pre-Production Team' },
         equipment: s.equipment.map((item: any) => ({
           name: item.name,
@@ -1833,7 +2023,7 @@ function AppContent() {
     setViewMode('dashboard');
     
     // Trigger initial email notification with shoot details (with delay to ensure modal shows after view change)
-    const dateStr = `${new Date(requestData.startDate).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })} - ${new Date(requestData.endDate).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}`;
+    const dateStr = formatShootDateLabel(requestData.startDate, requestData.endDate);
     
     setTimeout(() => {
       triggerEmail(
@@ -1870,7 +2060,14 @@ function AppContent() {
 
         const estimatedBudget = requestData.equipment?.reduce(
           (sum: number, item: any) =>
-            sum + (item.dailyRate || 0) * (item.quantity || 1) * (item.days || 1),
+            sum +
+            (item.dailyRate || 0) *
+              (item.quantity || 1) *
+              (requestData.startDate && requestData.endDate
+                ? getShootDayCount({
+                    dateRange: { start: requestData.startDate, end: requestData.endDate },
+                  })
+                : 1),
           0
         ) ?? requestData.totalBudget ?? 0;
 
@@ -1884,7 +2081,12 @@ function AppContent() {
               name: item.name,
               quantity: item.quantity || 1,
               dailyRate: item.dailyRate || 0,
-              days: item.days || 1,
+              days:
+                requestData.startDate && requestData.endDate
+                  ? getShootDayCount({
+                      dateRange: { start: requestData.startDate, end: requestData.endDate },
+                    })
+                  : 1,
             })),
             estimatedBudget,
             shootId: newShoot.id,
@@ -1918,6 +2120,7 @@ function AppContent() {
           shoots={shoots}
           onSendToVendor={handleSendToVendor}
           onOpenVendorLink={handleOpenVendorLink}
+          onCancelVendorRequest={handleCancelVendorRequest}
           onOpenApprovals={() => setViewMode('approval')}
           onOpenInvoice={handleOpenInvoiceModal}
           onOpenNewRequest={() => setViewMode('new_request')}
@@ -2116,11 +2319,14 @@ function AppContent() {
               : []
           }
           catalogItems={catalogItems}
-          onSave={async (shootId, updatedEquipment, updatedVendorQuote) => {
+          onSave={async (shootId, updatedEquipment, updatedVendorQuote, ip) => {
             const shoot = shoots.find(s => s.id === shootId);
             if (!shoot) return;
               
               const updates: Partial<Shoot> = { equipment: updatedEquipment };
+              if (ip !== undefined) {
+                updates.ip = ip;
+              }
               
               // Update vendor quote if provided
               if (updatedVendorQuote) {

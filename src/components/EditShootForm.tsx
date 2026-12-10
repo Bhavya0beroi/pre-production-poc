@@ -2,12 +2,18 @@ import React, { useState, useEffect } from 'react';
 import { X, Plus, Trash2, Save, ArrowLeft, Package, Edit3, DollarSign, ChevronDown, Search, Camera, Aperture, Lightbulb, Headphones, Clapperboard, Monitor, Zap, Truck, Users, Check } from 'lucide-react';
 import type { Shoot, Equipment } from '../App';
 import type { CatalogItem } from './EquipmentCatalogManager';
+import { IP_PRESET_OPTIONS, parseStoredIpForForm, resolveShootIpFromForm, type IpPreset } from '../lib/shootIp';
 
 interface EditShootFormProps {
   shoot: Shoot;
   relatedShoots?: Shoot[];
   catalogItems: CatalogItem[];
-  onSave: (shootId: string, updatedEquipment: Equipment[], updatedVendorQuote?: { amount: number; notes: string }) => void;
+  onSave: (
+    shootId: string,
+    updatedEquipment: Equipment[],
+    updatedVendorQuote?: { amount: number; notes: string },
+    ip?: string | null,
+  ) => void;
   onClose: () => void;
 }
 
@@ -28,6 +34,7 @@ export function EditShootForm({ shoot, relatedShoots = [], catalogItems, onSave,
   const [searchQuery, setSearchQuery] = useState('');
   const [expandedCategories, setExpandedCategories] = useState<Set<string>>(new Set());
   const [editingPrices, setEditingPrices] = useState(false);
+  const [ipByShoot, setIpByShoot] = useState<Record<string, { choice: IpPreset | ''; custom: string }>>({});
 
   const getCategoryIcon = (category: string) => {
     const categoryLower = category.toLowerCase();
@@ -96,6 +103,11 @@ export function EditShootForm({ shoot, relatedShoots = [], catalogItems, onSave,
       }));
     });
     setShootsData(initialData);
+    const ipInit: Record<string, { choice: IpPreset | ''; custom: string }> = {};
+    allShoots.forEach((s) => {
+      ipInit[s.id] = parseStoredIpForForm(s.ip);
+    });
+    setIpByShoot(ipInit);
   }, [shoot.id, relatedShoots.length]);
 
   const currentShoot = allShoots[activeShootIndex];
@@ -206,7 +218,9 @@ export function EditShootForm({ shoot, relatedShoots = [], catalogItems, onSave,
       const updatedQuote = s.vendorQuote 
         ? { ...s.vendorQuote, amount: editedTotal }
         : { amount: editedTotal, notes: 'Updated by admin' };
-      onSave(s.id, equipment as Equipment[], updatedQuote);
+      const ipForm = ipByShoot[s.id] || parseStoredIpForForm(s.ip);
+      const ip = resolveShootIpFromForm(ipForm.choice, ipForm.custom);
+      onSave(s.id, equipment as Equipment[], updatedQuote, ip);
     });
     onClose();
   };
@@ -396,6 +410,44 @@ export function EditShootForm({ shoot, relatedShoots = [], catalogItems, onSave,
 
       {/* ── Main content ── */}
       <div className="max-w-4xl mx-auto px-4 sm:px-8 py-6 space-y-6">
+
+        <div className="bg-white rounded-xl border border-gray-200 shadow-sm p-6">
+          <label className="block text-xs text-gray-500 mb-1">IP / Channel</label>
+          <div className={`flex gap-2 ${ipByShoot[currentShoot?.id || '']?.choice === 'Other' ? 'flex-col sm:flex-row' : ''}`}>
+            <select
+              value={ipByShoot[currentShoot?.id || '']?.choice ?? ''}
+              onChange={(e) => {
+                const id = currentShoot.id;
+                const choice = e.target.value as IpPreset | '';
+                setIpByShoot((prev) => ({
+                  ...prev,
+                  [id]: { choice, custom: choice === 'Other' ? prev[id]?.custom || '' : '' },
+                }));
+              }}
+              className="w-full px-3 py-2.5 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 flex-1 min-w-0"
+            >
+              <option value="">Unassigned</option>
+              {IP_PRESET_OPTIONS.map((opt) => (
+                <option key={opt} value={opt}>{opt}</option>
+              ))}
+            </select>
+            {ipByShoot[currentShoot?.id || '']?.choice === 'Other' && (
+              <input
+                type="text"
+                value={ipByShoot[currentShoot?.id || '']?.custom ?? ''}
+                onChange={(e) => {
+                  const id = currentShoot.id;
+                  setIpByShoot((prev) => ({
+                    ...prev,
+                    [id]: { ...prev[id], choice: 'Other', custom: e.target.value },
+                  }));
+                }}
+                placeholder="Specify IP"
+                className="w-full px-3 py-2.5 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 flex-1 min-w-0"
+              />
+            )}
+          </div>
+        </div>
 
         {/* Equipment Before Shoot */}
         <div className="bg-white rounded-xl border border-gray-200 shadow-sm overflow-hidden">

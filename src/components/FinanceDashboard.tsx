@@ -23,6 +23,9 @@ import {
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, AreaChart, Area, PieChart, Pie, Cell, Legend } from 'recharts';
 import type { Shoot } from '../App';
 import { useAuth } from '../context/AuthContext';
+import { ShootIpChip } from './ShootIpChip';
+import { matchesShootIpFilter } from '../lib/shootIp';
+import { getShootDayCount } from '../lib/shootDays';
 import type { RepairRequest } from '../services/repairService';
 import { RepairInvoiceManagement } from './RepairInvoiceManagement';
 
@@ -42,6 +45,7 @@ interface FinanceDashboardProps {
 }
 
 type FilterTab = 'all' | 'paid' | 'pending';
+type FinanceIpFilter = 'all' | 'Varsity' | 'ZO' | 'Zero1' | 'unassigned';
 type ViewMode = 'list' | 'chart';
 type ChartView = 'monthly' | 'daily';
 type ModuleTab = 'shoots' | 'repairs';
@@ -56,6 +60,7 @@ export function FinanceDashboard({ shoots, repairs, onBack, onUploadInvoice, onO
     return moduleAccess.shoots ? 'shoots' : 'repairs';
   });
   const [filterTab, setFilterTab] = useState<FilterTab>('all');
+  const [financeIpFilter, setFinanceIpFilter] = useState<FinanceIpFilter>('all');
   const [selectedInvoice, setSelectedInvoice] = useState<Shoot | null>(null);
   const [showPdfModal, setShowPdfModal] = useState(false);
   const [expandedMonths, setExpandedMonths] = useState<Set<string>>(new Set());
@@ -182,13 +187,30 @@ export function FinanceDashboard({ shoots, repairs, onBack, onUploadInvoice, onO
     return new Date(year, month, day);
   };
 
+  const shootsFinanceEligible = useMemo(
+    () =>
+      shoots.filter(
+        (s) => s.status === 'pending_invoice' || s.status === 'completed' || s.paid,
+      ),
+    [shoots],
+  );
+
+  const shootsForFinanceIp = useMemo(
+    () =>
+      financeIpFilter === 'all'
+        ? shootsFinanceEligible
+        : shootsFinanceEligible.filter((s) => matchesShootIpFilter(s, financeIpFilter)),
+    [shootsFinanceEligible, financeIpFilter],
+  );
+
+  const financeIpPillCount = (filter: FinanceIpFilter) =>
+    filter === 'all'
+      ? shootsFinanceEligible.length
+      : shootsFinanceEligible.filter((s) => matchesShootIpFilter(s, filter)).length;
+
   // Filter invoice data
   const getInvoiceData = () => {
-    let filtered = shoots.filter(s => 
-      s.status === 'pending_invoice' || 
-      s.status === 'completed' || 
-      s.paid
-    );
+    let filtered = [...shootsForFinanceIp];
 
     if (filterTab === 'paid') {
       filtered = filtered.filter(s => s.paid);
@@ -275,13 +297,13 @@ export function FinanceDashboard({ shoots, repairs, onBack, onUploadInvoice, onO
 
   // Calculate totals - shoots & repairs
   const totalPaid = moduleTab === 'shoots' 
-    ? shoots.filter(s => s.paid).reduce((sum: number, s) => {
+  ? shootsForFinanceIp.filter(s => s.paid).reduce((sum: number, s) => {
         return Number(sum) + parseAmount(s);
       }, 0)
     : repairs.filter(r => r.status === 'In Finance' && r.paid).reduce((sum, r) => sum + r.cost, 0);
   
   const totalPending = moduleTab === 'shoots' 
-    ? shoots.filter(s => !s.paid && (s.status === 'pending_invoice' || s.status === 'completed')).reduce((sum: number, s) => {
+    ? shootsForFinanceIp.filter(s => !s.paid && (s.status === 'pending_invoice' || s.status === 'completed')).reduce((sum: number, s) => {
         return Number(sum) + parseAmount(s);
       }, 0)
     : repairs.filter(r => r.status === 'In Finance' && !r.paid).reduce((sum, r) => sum + r.cost, 0);
@@ -620,12 +642,12 @@ export function FinanceDashboard({ shoots, repairs, onBack, onUploadInvoice, onO
         let equipmentRawTotal = 0;
         const equipmentItems: { category: string; rawCost: number; qty: number }[] = [];
         
+        const shootDays = getShootDayCount(invoice);
         invoice.equipment.forEach((eq: any) => {
           const category = inferCategory(eq.name || eq.itemName || '', eq.category);
           const qty = eq.quantity || eq.qty || 1;
           const rate = eq.vendorRate || eq.dailyRate || eq.rate || eq.price || eq.rentalCost || eq.cost || 0;
-          const days = eq.days || eq.rentalDays || 1;
-          const rawCost = eq.total || eq.totalCost || (Number(qty) * Number(rate) * Number(days));
+          const rawCost = eq.total || eq.totalCost || (Number(qty) * Number(rate) * Number(shootDays));
           
           equipmentRawTotal += Number(rawCost);
           equipmentItems.push({ category, rawCost: Number(rawCost), qty: Number(qty) });
@@ -712,13 +734,13 @@ export function FinanceDashboard({ shoots, repairs, onBack, onUploadInvoice, onO
       const shootTotal = parseAmount(invoice);
       
       if (invoice.equipment && Array.isArray(invoice.equipment) && invoice.equipment.length > 0) {
+        const shootDays = getShootDayCount(invoice);
         invoice.equipment.forEach((eq: any) => {
           const category = inferCategory(eq.name || eq.itemName || '', eq.category);
           const itemName = eq.name || eq.itemName || 'Unknown Item';
           const qty = eq.quantity || eq.qty || 1;
           const rate = eq.vendorRate || eq.dailyRate || eq.rate || eq.price || eq.rentalCost || eq.cost || 0;
-          const days = eq.days || eq.rentalDays || 1;
-          const total = eq.total || eq.totalCost || (Number(qty) * Number(rate) * Number(days));
+          const total = eq.total || eq.totalCost || (Number(qty) * Number(rate) * Number(shootDays));
           
           if (!categoryItems[category]) {
             categoryItems[category] = [];
@@ -728,7 +750,7 @@ export function FinanceDashboard({ shoots, repairs, onBack, onUploadInvoice, onO
             shootName,
             qty: Number(qty),
             rate: Number(rate),
-            days: Number(days),
+            days: shootDays,
             total: Number(total)
           });
         });
@@ -1045,7 +1067,7 @@ export function FinanceDashboard({ shoots, repairs, onBack, onUploadInvoice, onO
         {moduleTab === 'shoots' && (
           <>
         {/* Tabs + Stats Row */}
-        <div className="bg-white border-b border-gray-200 px-8 py-4">
+        <div className="bg-white border-b border-gray-200 px-8 py-4 space-y-3">
           <div className="flex items-center justify-between">
             {/* Left: Tabs */}
             <div className="flex items-center gap-3">
@@ -1075,7 +1097,7 @@ export function FinanceDashboard({ shoots, repairs, onBack, onUploadInvoice, onO
                   boxShadow: filterTab === 'paid' ? '0 2px 8px rgba(45, 96, 255, 0.4)' : 'none'
                 }}
               >
-                Paid ({shoots.filter(s => s.paid).length})
+                Paid ({shootsForFinanceIp.filter(s => s.paid).length})
             </button>
             <button
               onClick={() => setFilterTab('pending')}
@@ -1089,7 +1111,7 @@ export function FinanceDashboard({ shoots, repairs, onBack, onUploadInvoice, onO
                   boxShadow: filterTab === 'pending' ? '0 2px 8px rgba(45, 96, 255, 0.4)' : 'none'
                 }}
               >
-                Pending ({shoots.filter(s => !s.paid && (s.status === 'pending_invoice' || s.status === 'completed')).length})
+                Pending ({shootsForFinanceIp.filter(s => !s.paid && (s.status === 'pending_invoice' || s.status === 'completed')).length})
               </button>
             </div>
 
@@ -1172,6 +1194,33 @@ export function FinanceDashboard({ shoots, repairs, onBack, onUploadInvoice, onO
                 )}
               </div>
             </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {(
+              [
+                ['all', 'All IPs'],
+                ['Varsity', 'Varsity'],
+                ['ZO', 'ZO'],
+                ['Zero1', 'Zero1'],
+                ['unassigned', 'Unassigned'],
+              ] as [FinanceIpFilter, string][]
+            ).map(([pill, label]) => (
+              <button
+                key={pill}
+                type="button"
+                onClick={() => setFinanceIpFilter(pill)}
+                className="rounded-full font-medium transition-all whitespace-nowrap"
+                style={{
+                  padding: '8px 16px',
+                  fontSize: '14px',
+                  lineHeight: '1',
+                  backgroundColor: financeIpFilter === pill ? '#2563EB' : '#F1F5F9',
+                  color: financeIpFilter === pill ? '#FFFFFF' : '#475569',
+                }}
+              >
+                {label} ({financeIpPillCount(pill)})
+              </button>
+            ))}
           </div>
         </div>
           </>
@@ -1518,7 +1567,10 @@ export function FinanceDashboard({ shoots, repairs, onBack, onUploadInvoice, onO
                                       )}
                                     </div>
                                     <div>
-                                      <div className="font-medium text-gray-900 text-sm">{invoice.name}</div>
+                                      <div className="font-medium text-gray-900 text-sm flex items-center gap-2 flex-wrap">
+                                        <span>{invoice.name}</span>
+                                        <ShootIpChip ip={invoice.ip} />
+                                      </div>
                                       <div className="text-xs text-gray-500">{invoice.date}</div>
                                     </div>
                                   </div>
@@ -1583,16 +1635,16 @@ export function FinanceDashboard({ shoots, repairs, onBack, onUploadInvoice, onO
                                             </thead>
                                             <tbody>
                                               {invoice.equipment.map((item: any, idx: number) => {
+                                                const shootDays = getShootDayCount(invoice);
                                                 const qty = item.quantity || item.qty || 1;
                                                 const rate = item.dailyRate || item.vendorRate || item.rate || item.price || item.rentalCost || item.cost || 0;
-                                                const days = item.days || item.rentalDays || 1;
-                                                const total = item.total || item.totalCost || (qty * rate * days);
+                                                const total = item.total || item.totalCost || (qty * rate * shootDays);
                                                 return (
                                                   <tr key={idx} className="border-b border-gray-200 hover:bg-gray-100">
                                                     <td className="py-2 px-3 text-gray-900">{item.name || item.itemName || '-'}</td>
                                                     <td className="py-2 px-3 text-center text-gray-600">{qty}</td>
                                                     <td className="py-2 px-3 text-right text-gray-600">₹{Number(rate).toLocaleString()}</td>
-                                                    <td className="py-2 px-3 text-center text-gray-600">{days}</td>
+                                                    <td className="py-2 px-3 text-center text-gray-600">{shootDays}</td>
                                                     <td className="py-2 px-3 text-right font-medium text-gray-900">₹{Number(total).toLocaleString()}</td>
                             </tr>
                                                 );

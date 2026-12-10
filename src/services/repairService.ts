@@ -1,6 +1,4 @@
-const API_URL = import.meta.env.DEV
-  ? 'http://localhost:3001'
-  : 'https://divine-nature-production-c49a.up.railway.app';
+import { apiUrl } from '../lib/api';
 
 export type RepairAction = 'Repaired' | 'Replaced';
 export type RepairDeviceType = 'PC' | 'Laptop' | 'Other';
@@ -63,13 +61,13 @@ async function readError(res: Response): Promise<string> {
 }
 
 export async function fetchRepairs(userEmail: string | undefined): Promise<RepairRequest[]> {
-  const res = await fetch(`${API_URL}/api/repairs`, { headers: authHeaders(userEmail) });
+  const res = await fetch(apiUrl('/api/repairs'), { headers: authHeaders(userEmail) });
   if (!res.ok) throw new Error(await readError(res));
   return res.json();
 }
 
 export async function createRepair(userEmail: string | undefined, draft: RepairDraft): Promise<RepairRequest> {
-  const res = await fetch(`${API_URL}/api/repairs`, {
+  const res = await fetch(apiUrl('/api/repairs'), {
     method: 'POST',
     headers: authHeaders(userEmail),
     body: JSON.stringify(draft),
@@ -83,7 +81,7 @@ export async function updateRepair(
   id: string,
   draft: RepairDraft,
 ): Promise<RepairRequest> {
-  const res = await fetch(`${API_URL}/api/repairs/${encodeURIComponent(id)}`, {
+  const res = await fetch(apiUrl(`/api/repairs/${encodeURIComponent(id)}`), {
     method: 'PATCH',
     headers: authHeaders(userEmail),
     body: JSON.stringify(draft),
@@ -93,7 +91,7 @@ export async function updateRepair(
 }
 
 export async function approveRepair(userEmail: string | undefined, id: string): Promise<RepairRequest> {
-  const res = await fetch(`${API_URL}/api/repairs/${encodeURIComponent(id)}/approve`, {
+  const res = await fetch(apiUrl(`/api/repairs/${encodeURIComponent(id)}/approve`), {
     method: 'POST',
     headers: authHeaders(userEmail),
     body: JSON.stringify({}),
@@ -107,7 +105,7 @@ export async function rejectRepair(
   id: string,
   rejectionReason: string,
 ): Promise<RepairRequest> {
-  const res = await fetch(`${API_URL}/api/repairs/${encodeURIComponent(id)}/reject`, {
+  const res = await fetch(apiUrl(`/api/repairs/${encodeURIComponent(id)}/reject`), {
     method: 'POST',
     headers: authHeaders(userEmail),
     body: JSON.stringify({ rejectionReason }),
@@ -121,7 +119,7 @@ export async function notifyRepair(
   id: string,
   target: { name: string; slackUserId?: string },
 ): Promise<void> {
-  const res = await fetch(`${API_URL}/api/repairs/${encodeURIComponent(id)}/notify`, {
+  const res = await fetch(apiUrl(`/api/repairs/${encodeURIComponent(id)}/notify`), {
     method: 'POST',
     headers: authHeaders(userEmail),
     body: JSON.stringify(target),
@@ -134,7 +132,7 @@ export async function updateModuleAccess(
   moduleAccess: { shoots: boolean; repairs: boolean },
 ): Promise<void> {
   console.log('[updateModuleAccess] Updating:', email, moduleAccess);
-  const res = await fetch(`${API_URL}/api/users/${encodeURIComponent(email)}/module-access`, {
+  const res = await fetch(apiUrl(`/api/users/${encodeURIComponent(email)}/module-access`), {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ moduleAccess }),
@@ -155,7 +153,7 @@ export async function uploadRepairInvoice(
   const formData = new FormData();
   formData.append('invoice', file);
   
-  const res = await fetch(`${API_URL}/api/repairs/${encodeURIComponent(id)}/invoice`, {
+  const res = await fetch(apiUrl(`/api/repairs/${encodeURIComponent(id)}/invoice`), {
     method: 'POST',
     headers: {
       'x-user-email': userEmail || '',
@@ -171,7 +169,7 @@ export async function confirmRepairPayment(
   userEmail: string | undefined,
   id: string,
 ): Promise<RepairRequest> {
-  const res = await fetch(`${API_URL}/api/repairs/${encodeURIComponent(id)}/confirm-payment`, {
+  const res = await fetch(apiUrl(`/api/repairs/${encodeURIComponent(id)}/confirm-payment`), {
     method: 'POST',
     headers: authHeaders(userEmail),
     body: JSON.stringify({}),
@@ -184,7 +182,7 @@ export async function markRepairAsPaid(
   userEmail: string | undefined,
   id: string,
 ): Promise<RepairRequest> {
-  const res = await fetch(`${API_URL}/api/repairs/${encodeURIComponent(id)}/mark-paid`, {
+  const res = await fetch(apiUrl(`/api/repairs/${encodeURIComponent(id)}/mark-paid`), {
     method: 'POST',
     headers: authHeaders(userEmail),
     body: JSON.stringify({}),

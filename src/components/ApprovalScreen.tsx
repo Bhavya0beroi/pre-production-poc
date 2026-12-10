@@ -21,6 +21,9 @@ import {
 import type { Shoot } from '../App';
 import { useAuth } from '../context/AuthContext';
 import { formatRupees } from '../lib/modules';
+import { sumVendorQuoteFromEquipment, vendorQuoteLineTotal } from '../lib/vendorQuoteMath';
+import { getShootDayCount } from '../lib/shootDays';
+import { apiUrl } from '../lib/api';
 import type { RepairRequest } from '../services/repairService';
 
 interface ApprovalScreenProps {
@@ -281,7 +284,7 @@ export function ApprovalScreen({ shoots, allShoots, onApprove, onReject, onBack,
   const [approvalNotifyStatus, setApprovalNotifyStatus] = useState<Record<string, 'idle' | 'sending' | 'sent' | 'error'>>({});
 
   useEffect(() => {
-    fetch('/api/slack/settings')
+    fetch(apiUrl('/api/slack/settings'))
       .then(r => r.json())
       .then(data => {
         setSlackWebhook(data.webhook_url || '');
@@ -301,7 +304,7 @@ export function ApprovalScreen({ shoots, allShoots, onApprove, onReject, onBack,
     const amount = shoot.vendorQuote?.amount ? `₹${shoot.vendorQuote.amount.toLocaleString('en-IN')}` : 'TBD';
     const text = `${mention} — Quote received for *${shoot.name}* (${shoot.date})\nAmount: *${amount}*\nPlease review and approve or reject.`;
     try {
-      const res = await fetch('/api/slack/notify', {
+      const res = await fetch(apiUrl('/api/slack/notify'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -957,7 +960,10 @@ export function ApprovalScreen({ shoots, allShoots, onApprove, onReject, onBack,
                 <div className="border border-gray-200 rounded-lg divide-y divide-gray-100 max-h-[200px] overflow-y-auto">
                   {activeGroupShoot?.equipment.map((item) => {
                     const expectedPrice = (item.expectedRate || item.dailyRate || 0) * (item.quantity || 1);
-                    const vendorPrice = item.vendorRate || 0;
+                    const vendorPrice = vendorQuoteLineTotal(
+                      item,
+                      getShootDayCount(activeGroupShoot!),
+                    );
                     const difference = vendorPrice - expectedPrice;
                     
                     return (
@@ -1005,8 +1011,9 @@ export function ApprovalScreen({ shoots, allShoots, onApprove, onReject, onBack,
                   const totalExpected = shoot.equipment.reduce((sum, item) => 
                     sum + ((item.expectedRate || item.dailyRate || 0) * (item.quantity || 1)), 0
                   );
-                  const totalVendor = shoot.equipment.reduce((sum, item) => 
-                    sum + (item.vendorRate || 0), 0
+                  const totalVendor = sumVendorQuoteFromEquipment(
+                    shoot.equipment,
+                    getShootDayCount(shoot),
                   );
                   const totalDiff = totalVendor - totalExpected;
                   

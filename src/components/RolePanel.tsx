@@ -9,9 +9,7 @@ import { useAuth } from '../context/AuthContext';
 import { resolveModuleAccess, MEMBER_DEFAULT_MODULE_ACCESS, FULL_MODULE_ACCESS, type ModuleAccess, type ModuleKey } from '../lib/modules';
 import { updateModuleAccess } from '../services/repairService';
 
-const API_URL = import.meta.env.DEV
-  ? 'http://localhost:3001'
-  : 'https://divine-nature-production-c49a.up.railway.app';
+import { apiUrl } from '../lib/api';
 
 const LOCAL_USERS_KEY = 'shootflow_local_users';
 
@@ -124,7 +122,7 @@ export function RolePanel({
   useEffect(() => {
     (async () => {
       try {
-        const res = await fetch(`${API_URL}/api/users`, { signal: AbortSignal.timeout(4000) });
+        const res = await fetch(apiUrl('/api/users'), { signal: AbortSignal.timeout(4000) });
         if (!res.ok) throw new Error('Failed');
         setUsers(await res.json());
         setUsingLocal(false);
@@ -147,7 +145,7 @@ export function RolePanel({
     setModuleErrors(p => { const n = { ...p }; delete n[email]; return n; });
     if (usingLocal) { saveLocalUsers(updated); showToast('success', 'Role updated.'); return; }
     try {
-      const res = await fetch(`${API_URL}/api/users/${encodeURIComponent(email)}/role`, {
+      const res = await fetch(apiUrl(`/api/users/${encodeURIComponent(email)}/role`), {
         method: 'PATCH', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ role: newRole }),
       });
@@ -205,7 +203,7 @@ export function RolePanel({
       setAddingUser(false); return;
     }
     try {
-      const res = await fetch(`${API_URL}/api/users`, {
+      const res = await fetch(apiUrl('/api/users'), {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ ...addForm, module_access: addForm.moduleAccess }),
       });
@@ -226,7 +224,7 @@ export function RolePanel({
     if (usingLocal) { setPwModal(null); showToast('success', 'Password noted.'); return; }
     setSavingPw(true);
     try {
-      const res = await fetch(`${API_URL}/api/users/${encodeURIComponent(pwModal.email)}/password`, {
+      const res = await fetch(apiUrl(`/api/users/${encodeURIComponent(pwModal.email)}/password`), {
         method: 'PATCH', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ password: pwForm.password }),
       });
@@ -245,7 +243,7 @@ export function RolePanel({
       setDeleteConfirm(null); showToast('success', 'User removed.'); return;
     }
     try {
-      const res = await fetch(`${API_URL}/api/users/${encodeURIComponent(email)}`, { method: 'DELETE' });
+      const res = await fetch(apiUrl(`/api/users/${encodeURIComponent(email)}`), { method: 'DELETE' });
       if (!res.ok) throw new Error();
       setUsers(p => p.filter(u => u.email !== email));
       setDeleteConfirm(null); showToast('success', 'User removed.');

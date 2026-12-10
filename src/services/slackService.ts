@@ -1,6 +1,4 @@
-const API_URL = import.meta.env.DEV
-  ? 'http://localhost:3001'
-  : 'https://divine-nature-production-c49a.up.railway.app';
+import { apiUrl } from '../lib/api';
 
 export interface SlackMention {
   label: string;   // Display name, e.g. "Bhavya"
@@ -33,7 +31,7 @@ export const DEFAULT_SLACK_PREFS: SlackNotificationPrefs = {
 
 export async function getSlackSettings(): Promise<SlackSettings> {
   try {
-    const res = await fetch(`${API_URL}/api/slack/settings`);
+    const res = await fetch(apiUrl('/api/slack/settings'));
     if (!res.ok) throw new Error('Failed to fetch');
     const data = await res.json();
     // approvalMentions is stored inside the notifications JSON to avoid schema change
@@ -58,7 +56,7 @@ export async function saveSlackSettings(settings: SlackSettings): Promise<boolea
       ...settings.notifications,
       approvalMentions: settings.approvalMentions,
     };
-    const res = await fetch(`${API_URL}/api/slack/settings`, {
+    const res = await fetch(apiUrl('/api/slack/settings'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -193,7 +191,7 @@ export async function sendSlackNotification(
 
   const logLabel = `🔔 New shoot request: ${shoot.shootName} — by ${shoot.requestorName}`;
   try {
-    const res = await fetch(`${API_URL}/api/slack/notify`, {
+    const res = await fetch(apiUrl('/api/slack/notify'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ webhook_url: webhookUrl, blocks, text: fallbackText }),
@@ -216,7 +214,7 @@ export async function testSlackConnection(
   webhookUrl: string,
 ): Promise<{ ok: boolean; error?: string }> {
   try {
-    const res = await fetch(`${API_URL}/api/slack/test`, {
+    const res = await fetch(apiUrl('/api/slack/test'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ webhook_url: webhookUrl }),
@@ -246,7 +244,7 @@ function persistAlertLog(message: string, type: 'success' | 'error') {
 }
 
 async function postToSlack(webhookUrl: string, text: string, blocks: object[]) {
-  const res = await fetch(`${API_URL}/api/slack/notify`, {
+  const res = await fetch(apiUrl('/api/slack/notify'), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ webhook_url: webhookUrl, text, blocks }),
@@ -307,23 +305,37 @@ const APP = 'https://pre-production-poc-production.up.railway.app';
 
 export async function slackQuoteSubmitted(
   webhookUrl: string,
-  shoot: { id: string; name: string; dates: string; amount: number },
+  shoot: {
+    id: string;
+    name: string;
+    dates: string;
+    amount: number;
+    ip?: string | null;
+    vendorName?: string;
+  },
   approvalMentions: SlackMention[],
 ) {
   const link = `${APP}?shootId=${shoot.id}&view=approvals`;
+  const vendorName = shoot.vendorName || 'Gopala Media';
   const blocks = buildBlocks(
-    '💰 Quote Received — Needs Approval',
+    '💰 Vendor quote awaiting approval',
     {
       'Shoot': shoot.name,
-      'Date': shoot.dates,
-      'Vendor Total': `₹${shoot.amount.toLocaleString('en-IN')}`,
-      'Action Needed': 'Review and approve the quote',
+      'IP': shoot.ip || 'Unassigned',
+      'Dates': shoot.dates,
+      'Vendor': vendorName,
+      'Quoted total': `₹${shoot.amount.toLocaleString('en-IN')}`,
+      'Next step': 'Review and approve the vendor quote',
     },
     approvalMentions,
     link,
     'Review & Approve →',
   );
-  await postToSlack(webhookUrl, `💰 Quote received for ${shoot.name} — needs approval`, blocks);
+  await postToSlack(
+    webhookUrl,
+    `💰 ${vendorName} quote for ${shoot.name} (₹${shoot.amount.toLocaleString('en-IN')}) — awaiting approval`,
+    blocks,
+  );
 }
 
 export async function slackQuoteApproved(

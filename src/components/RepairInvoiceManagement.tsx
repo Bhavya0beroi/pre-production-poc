@@ -3,14 +3,11 @@ import { X, Upload, FileText, Download, CheckCircle } from 'lucide-react';
 import type { RepairRequest } from '../services/repairService';
 import { uploadRepairInvoice, confirmRepairPayment, markRepairAsPaid } from '../services/repairService';
 import { useAuth } from '../context/AuthContext';
-
-const API_URL = import.meta.env.DEV
-  ? 'http://localhost:3001'
-  : 'https://divine-nature-production-c49a.up.railway.app';
+import { getApiBaseUrl } from '../lib/api';
 
 /** Converts a server-relative path like /uploads/file.pdf to an absolute URL. */
 const resolveUrl = (url: string | null | undefined): string =>
-  url ? (url.startsWith('/') ? `${API_URL}${url}` : url) : '';
+  url ? (url.startsWith('/') ? `${getApiBaseUrl()}${url}` : url) : '';
 
 interface RepairInvoiceManagementProps {
   repair: RepairRequest;
