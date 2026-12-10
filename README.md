@@ -30,11 +30,20 @@ The frontend talks to the API URL configured at build/runtime (see env vars belo
 ```bash
 cd server
 npm install
+cp .env.local.example .env.local   # localhost Postgres only — never Railway production URL
+createdb shootflow                 # once, if using Homebrew Postgres
+npm start
+```
+
+In another terminal after the API is up:
+
+```bash
+cd server && npm run seed:local      # refuses non-localhost DATABASE_URL
 ```
 
 Set environment variables locally (names only — use your own values):
 
-- `DATABASE_URL` — PostgreSQL connection string (Railway Postgres or local Postgres)
+- `DATABASE_URL` — **local** PostgreSQL (`localhost` / `127.0.0.1`). Use `server/.env.local` to override root `.env`.
 - `PORT` — optional; defaults to `3001`
 - `SENDGRID_API_KEY` — optional; outbound email (SendGrid HTTP API)
 - `EMAIL_FROM` — optional; sender address for email

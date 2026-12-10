@@ -9,16 +9,75 @@ const multer = require('multer');
 // Local development reads a .env file. Hosted environments inject real env vars,
 // which always win over anything found in the file.
 (function loadDotEnv() {
-  const envPath = path.join(__dirname, '..', '.env');
-  if (!fs.existsSync(envPath)) return;
-  for (const line of fs.readFileSync(envPath, 'utf8').split('\n')) {
-    const match = /^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)\s*$/.exec(line);
-    if (!match) continue;
-    const [, key, rawValue] = match;
-    if (process.env[key] !== undefined) continue;
-    process.env[key] = rawValue.replace(/^["']|["']$/g, '');
+  const loadFile = (envPath, { override = false } = {}) => {
+    if (!fs.existsSync(envPath)) return false;
+    for (const line of fs.readFileSync(envPath, 'utf8').split('\n')) {
+      const match = /^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)\s*$/.exec(line);
+      if (!match) continue;
+      const [, key, rawValue] = match;
+      if (!override && process.env[key] !== undefined) continue;
+      process.env[key] = rawValue.replace(/^["']|["']$/g, '');
+    }
+    return true;
+  };
+
+  const rootEnv = path.join(__dirname, '..', '.env');
+  const serverLocalEnv = path.join(__dirname, '.env.local');
+  if (loadFile(rootEnv)) {
+    console.log('🔧 Loaded root .env');
+  }
+  if (loadFile(serverLocalEnv, { override: true })) {
+    console.log('🔧 Loaded server/.env.local (overrides)');
   }
 })();
+
+const DB_INIT_TIMEOUT_MS = Number(process.env.DB_INIT_TIMEOUT_MS || 12_000);
+
+function isLocalDatabaseUrl(connectionString) {
+  if (!connectionString) return false;
+  try {
+    const url = new URL(connectionString.replace(/^postgresql:/, 'http:'));
+    const host = (url.hostname || '').toLowerCase();
+    return host === 'localhost' || host === '127.0.0.1';
+  } catch {
+    return /localhost|127\.0\.0\.1/.test(connectionString);
+  }
+}
+
+function assertDatabaseUrlSafeForLocalDev() {
+  const url = process.env.DATABASE_URL || '';
+  if (!url) return;
+  if (process.env.NODE_ENV === 'production') return;
+  let host = '';
+  try {
+    host = new URL(url.replace(/^postgresql:/, 'http:')).hostname.toLowerCase();
+  } catch {
+    /* ignore */
+  }
+  if (host.includes('railway.internal') || host.endsWith('.railway.app')) {
+    console.error('❌ Refusing to start: DATABASE_URL looks like a hosted Railway database.');
+    console.error('   Local API must use local Postgres only (localhost / 127.0.0.1).');
+    console.error('   Set DATABASE_URL in server/.env.local — see server/.env.local.example');
+    process.exit(1);
+  }
+}
+
+function withTimeout(promise, ms, label) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new Error(`${label} timed out after ${ms}ms`));
+    }, ms);
+    promise
+      .then((v) => {
+        clearTimeout(timer);
+        resolve(v);
+      })
+      .catch((err) => {
+        clearTimeout(timer);
+        reject(err);
+      });
+  });
+}
 
 const app = express();
 const port = process.env.PORT || 3001;
@@ -2588,22 +2647,50 @@ app.post('/api/repairs/:id/notify', requireModule('repairs'), async (req, res) =
   }
 });
 
-// Start server
-app.listen(port, async () => {
-  console.log(`🚀 API Server running on port ${port}`);
-  
-  const dbInitialized = await initDatabase();
-  
-  // Run database migrations after initialization
-  if (dbInitialized) {
-    await runDatabaseMigrations();
-  }
-  
-  if (dbInitialized) {
-    console.log('✅ Server is ready to accept requests');
-  } else {
-    console.log('⚠️  WARNING: Server started but database is NOT connected');
-    console.log('📋 To fix this in Railway:');
-  }
+// Start server — bind HTTP first, then connect DB (fail loudly on bad DATABASE_URL)
+assertDatabaseUrlSafeForLocalDev();
+
+const httpServer = app.listen(port, () => {
+  console.log('='.repeat(60));
+  console.log(`🚀 API Server listening on http://localhost:${port}`);
+  console.log('='.repeat(60));
 });
+
+httpServer.on('error', (err) => {
+  if (err.code === 'EADDRINUSE') {
+    console.error(`❌ Port ${port} is already in use. Stop the other process (lsof -i :${port}) and retry.`);
+  } else {
+    console.error('❌ Server failed to listen:', err.message);
+  }
+  process.exit(1);
+});
+
+(async () => {
+  if (!process.env.DATABASE_URL) {
+    console.error('❌ DATABASE_URL is not set. Add it to .env or server/.env.local');
+    process.exit(1);
+  }
+
+  const maskedUrl = process.env.DATABASE_URL.replace(/:([^:@]{3,})@/, ':****@');
+  console.log('🔌 DATABASE_URL:', maskedUrl);
+  if (process.env.NODE_ENV !== 'production') {
+    console.log('   Local dev DB:', isLocalDatabaseUrl(process.env.DATABASE_URL) ? 'yes' : 'no (check hostname)');
+  }
+
+  try {
+    const dbInitialized = await withTimeout(initDatabase(), DB_INIT_TIMEOUT_MS, 'Database initialization');
+
+    if (dbInitialized) {
+      await withTimeout(runDatabaseMigrations(), DB_INIT_TIMEOUT_MS, 'Database migrations');
+      console.log('✅ Server is ready to accept requests');
+    } else {
+      console.error('❌ Database initialization failed — exiting');
+      process.exit(1);
+    }
+  } catch (error) {
+    console.error('❌ Cannot start API:', error.message);
+    console.error('   If the host does not resolve (e.g. postgres.railway.internal), use localhost in server/.env.local');
+    process.exit(1);
+  }
+})();
 

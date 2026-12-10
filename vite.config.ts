@@ -7,9 +7,15 @@ export default defineConfig({
   plugins: [react()],
   resolve: {
     extensions: ['.js', '.jsx', '.ts', '.tsx', '.json'],
+    alias: {
+      // FinanceDashboard imports `recharts`; alias kept for any legacy `recharts@x` import strings
+      'recharts@2.15.2': 'recharts',
+      'lucide-react@0.487.0': 'lucide-react',
+      '@': path.resolve(__dirname, './src'),
+    },
   },
   build: {
-    target: 'esnext',
+    target: 'es2020',
     outDir: 'dist',
   },
   server: {
