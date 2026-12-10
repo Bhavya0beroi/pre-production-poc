@@ -44,10 +44,20 @@ function isLocalDatabaseUrl(connectionString) {
   }
 }
 
+function isHostedRuntime() {
+  if (process.env.NODE_ENV === 'production') return true;
+  // Railway does not always set NODE_ENV; private DB host is only valid on platform.
+  return Boolean(
+    process.env.RAILWAY_ENVIRONMENT ||
+      process.env.RAILWAY_SERVICE_ID ||
+      process.env.RAILWAY_PROJECT_ID
+  );
+}
+
 function assertDatabaseUrlSafeForLocalDev() {
   const url = process.env.DATABASE_URL || '';
   if (!url) return;
-  if (process.env.NODE_ENV === 'production') return;
+  if (isHostedRuntime()) return;
   let host = '';
   try {
     host = new URL(url.replace(/^postgresql:/, 'http:')).hostname.toLowerCase();
