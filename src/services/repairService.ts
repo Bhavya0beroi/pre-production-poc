@@ -52,6 +52,13 @@ function authHeaders(userEmail: string | undefined): Record<string, string> {
 }
 
 async function readError(res: Response): Promise<string> {
+  const contentType = res.headers.get('content-type') || '';
+  if (contentType.includes('text/html')) {
+    return (
+      'API returned HTML instead of JSON — check VITE_API_URL on the frontend service ' +
+      '(must be your API URL, including https://).'
+    );
+  }
   try {
     const body = await res.json();
     return body.error || body.details || `Request failed (${res.status})`;
@@ -60,10 +67,18 @@ async function readError(res: Response): Promise<string> {
   }
 }
 
+async function parseJson<T>(res: Response): Promise<T> {
+  const contentType = res.headers.get('content-type') || '';
+  if (contentType.includes('text/html')) {
+    throw new Error(await readError(res));
+  }
+  return res.json();
+}
+
 export async function fetchRepairs(userEmail: string | undefined): Promise<RepairRequest[]> {
   const res = await fetch(apiUrl('/api/repairs'), { headers: authHeaders(userEmail) });
   if (!res.ok) throw new Error(await readError(res));
-  return res.json();
+  return parseJson<RepairRequest[]>(res);
 }
 
 export async function createRepair(userEmail: string | undefined, draft: RepairDraft): Promise<RepairRequest> {

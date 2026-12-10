@@ -77,7 +77,7 @@ npm start   # serves dist/ on PORT (Railway sets PORT)
 
 **Frontend (optional on Railway if API URL is hardcoded in code for prod):**
 
-- `VITE_API_URL` — base URL of the API service (no trailing path)
+- `VITE_API_URL` — full API origin, e.g. `https://your-api.up.railway.app` (no trailing slash; `https://` required on Railway)
 
 **API:**
 

@@ -7,10 +7,19 @@
 /** Local API port — avoid 3001 when a stray Vite instance binds there. */
 export const DEV_API_PORT = 3002;
 
+/** Railway values are sometimes set without a scheme; bare hosts must be absolute HTTPS URLs. */
+function normalizeApiOrigin(raw: string): string {
+  let value = raw.trim().replace(/\/$/, '');
+  if (!/^https?:\/\//i.test(value)) {
+    value = `https://${value}`;
+  }
+  return value;
+}
+
 export function getApiBaseUrl(): string {
   const fromEnv = import.meta.env.VITE_API_URL;
   if (typeof fromEnv === 'string' && fromEnv.trim().length > 0) {
-    return fromEnv.trim().replace(/\/$/, '');
+    return normalizeApiOrigin(fromEnv);
   }
   if (import.meta.env.DEV) {
     // Same-origin requests hit Vite on :3000; /api is proxied to the Express server.
